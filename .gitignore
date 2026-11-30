@@ -1,0 +1,34 @@
+/target
+**/*.rs.bk
+.DS_Store
+*.log
+ddf.ini
+!examples/ddf.ini
+
+# Added entries (1 items)
+ddf.pdf
+
+# Ignore Sublime Text project files
+*.sublime-project
+*.sublime-workspace
+*.bak
+BUG*
+PLAN*
+ANSWER*
+src/tmp*
+download*/
+gitignore_backup/
+.pt/
+*__pycache__/
+*egg-info*/
+*.exe
+*.tmp
+*.env
+config.toml
+config.yaml
+config.json
+config.ini
+target/
+
+# Added entries (1 items)
+development.md

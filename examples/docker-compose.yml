@@ -1,0 +1,32 @@
+# Sample compose file for trying out ddf:
+#   ddf -c examples/docker-compose.yml          # finds the 8080 conflict (exit code 2)
+#   ddf -c examples/docker-compose.yml web -d   # show one service
+services:
+  web:
+    image: nginx:1.27
+    hostname: web.local
+    ports:
+      - "8080:80"
+      - "8443:443"
+    depends_on:
+      - api
+    volumes:
+      - assets:/usr/share/nginx/html:ro
+  api:
+    build:
+      context: ./api
+      dockerfile: Dockerfile
+    container_name: demo-api
+    ports:
+      - "8080:3000"   # <- conflicts with web
+    devices:
+      - /dev/ttyUSB0:/dev/ttyUSB0
+  db:
+    image: postgres:16
+    ports:
+      - "127.0.0.1:5432:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+volumes:
+  assets: {}
+  pgdata: {}

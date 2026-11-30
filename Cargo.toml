@@ -1,0 +1,76 @@
+[package]
+name = "ddf"
+version = "1.0.1"
+edition = "2021"
+rust-version = "1.75"
+authors = ["Hadi Cahyadi <cumulus13@gmail.com>"]
+description = "DDF - Enhanced Docker Compose tools: inspect, lint, edit and manage compose files from the terminal."
+license = "MIT"
+readme = "README.md"
+repository = "https://github.com/cumulus13/ddf"
+homepage = "https://github.com/cumulus13/ddf"
+documentation = "https://docs.rs/ddf"
+keywords = ["docker", "docker-compose", "cli", "yaml", "devops"]
+categories = ["command-line-utilities", "development-tools"]
+exclude = [".github/", "assets/*.png", "packaging/"]
+
+[lib]
+name = "ddf"
+path = "src/lib.rs"
+
+[[bin]]
+name = "ddf"
+path = "src/main.rs"
+
+[features]
+default = []
+# Optional Redis parse-cache backend (the file backend is always available).
+redis-cache = ["dep:redis"]
+
+[dependencies]
+clap = { version = "4.5", features = ["derive", "env", "wrap_help"] }
+clap_complete = "4.5"
+# `preserve_order` keeps mapping order stable across the cache round-trip.
+serde_json = { version = "1", features = ["preserve_order"] }
+serde_yaml = "0.9"
+regex = "1"
+sha2 = "0.10"
+redis = { version = "0.27", optional = true }
+
+[lints.rust]
+unsafe_code = "forbid"
+missing_docs = "warn"
+
+[lints.clippy]
+all = { level = "warn", priority = -1 }
+pedantic = { level = "warn", priority = -1 }
+# Deliberate relaxations for a CLI that prints a lot and formats paths.
+module_name_repetitions = "allow"
+must_use_candidate = "allow"
+missing_errors_doc = "allow"
+missing_panics_doc = "allow"
+too_many_lines = "allow"
+needless_pass_by_value = "allow"
+similar_names = "allow"
+struct_excessive_bools = "allow"
+fn_params_excessive_bools = "allow"
+cast_possible_truncation = "allow"
+doc_markdown = "allow"
+many_single_char_names = "allow"
+unnecessary_wraps = "allow"
+case_sensitive_file_extension_comparisons = "allow"
+format_push_string = "allow"
+unused_self = "allow"
+map_unwrap_or = "allow"
+redundant_closure_for_method_calls = "allow"
+return_self_not_must_use = "allow"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+strip = true
+panic = "abort"
+
+[profile.dev]
+debug = "line-tables-only"
