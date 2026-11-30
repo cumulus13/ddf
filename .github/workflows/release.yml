@@ -70,7 +70,7 @@ jobs:
           generate_release_notes: true
   crates-io:
     needs: publish
-    if: ${{ vars.PUBLISH_CRATE == 'true' }}
+    # if: ${{ vars.PUBLISH_CRATE == 'true' }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
