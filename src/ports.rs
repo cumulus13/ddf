@@ -494,8 +494,8 @@ mod tests {
     fn variables_and_ephemeral_ports_are_ignored() {
         let all =
             compose("services:\n  a:\n    ports: ['${P}:80', '80']\n  b:\n    ports: ['${P}:80', '80']\n");
-        // assert!(find_conflicts(&host_uses(&all)).is_empty());
-        assert_eq!(find_conflicts(&host_uses(&all)), [] as [ports::Conflict; 0]);
+        assert!(find_conflicts(&host_uses(&all)).is_empty());
+        // assert_eq!(find_conflicts(&host_uses(&all)), [] as [ports::Conflict; 0]);
         assert!(all[0].entries[0].mapping.is_none());
         assert_eq!(all[0].entries[0].raw, "${P}:80");
     }
