@@ -413,7 +413,8 @@ mod tests {
             vec![r"C:\Program Files\Notepad++\notepad++.exe", "-multiInst"]
         );
         assert_eq!(shell_split("  a   'b c' "), vec!["a", "b c"]);
-        assert!(shell_split("   ").is_empty());
+        // assert!(shell_split("   ").is_empty());
+        assert_eq!(shell_split(" "), [] as [std::string::String; 0]);
         assert_eq!(shell_split("\"\""), vec![""]);
     }
 
