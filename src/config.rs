@@ -37,7 +37,51 @@ fn unquote(v: &str) -> &str {
     v
 }
 
+/// `file = C:\x` given key `file` → `Some("C:\x")`.
+fn strip_repeated_key<'a>(key: &str, value: &'a str) -> Option<&'a str> {
+    let v = value.trim_start();
+    let head = v.get(..key.len())?;
+    if !head.eq_ignore_ascii_case(key) {
+        return None;
+    }
+    let rest = v[key.len()..].trim_start();
+    rest.strip_prefix('=').or_else(|| rest.strip_prefix(':'))
+}
+
+/// Section-name suffixes that make a section platform specific.
+pub const PLATFORM_SUFFIXES: [&str; 4] = ["windows", "linux", "macos", "unix"];
+
 impl Ini {
+    /// Merge platform sections: `[sec.unix]` then `[sec.<os>]` override `[sec]`; sections for
+    /// other platforms are dropped. `active` is ordered from least to most specific.
+    pub fn for_platform(&self, active: &[&str]) -> Self {
+        let split = |name: &str| -> Option<(String, String)> {
+            let (base, suf) = name.rsplit_once('.')?;
+            PLATFORM_SUFFIXES.contains(&suf).then(|| (base.to_string(), suf.to_string()))
+        };
+        let mut out = Self::default();
+        for (name, kv) in &self.sections {
+            if split(name).is_none() {
+                out.sections.insert(name.clone(), kv.clone());
+            }
+        }
+        for plat in active {
+            for (name, kv) in &self.sections {
+                if let Some((base, suf)) = split(name) {
+                    if suf == *plat {
+                        let target = out.sections.entry(base).or_default();
+                        for (k, v) in kv {
+                            if !v.trim().is_empty() {
+                                target.insert(k.clone(), v.clone());
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        out
+    }
+
     /// Parse INI text. Comments start with `#` or `;`; both `key = value` and `key: value` work.
     pub fn parse(text: &str) -> Result<Self> {
         let mut ini = Self::default();
@@ -63,7 +107,11 @@ impl Ini {
                 return Err(DdfError::config(format!("line {}: key outside of a [section]", idx + 1)));
             };
             let key = line[..pos].trim().to_ascii_lowercase();
-            let value = unquote(&line[pos + 1..]).to_string();
+            let mut value = unquote(&line[pos + 1..]).to_string();
+            if let Some(rest) = strip_repeated_key(&key, &value) {
+                // tolerate the common typo `file = file = C:\x`
+                value = unquote(rest).to_string();
+            }
             ini.sections.entry(sec.clone()).or_default().insert(key, value);
         }
         Ok(ini)
@@ -298,6 +346,20 @@ fn parse_num<T: std::str::FromStr>(ini: &Ini, section: &str, key: &str) -> Optio
 impl Config {
     /// Build settings from a parsed INI (no environment overrides).
     pub fn from_ini(ini: &Ini) -> Self {
+        let active: &[&str] = if cfg!(windows) {
+            &["windows"]
+        } else if cfg!(target_os = "macos") {
+            &["unix", "macos"]
+        } else {
+            &["unix", "linux"]
+        };
+        Self::from_ini_for(ini, active)
+    }
+
+    /// Like [`Config::from_ini`] for an explicit platform list (tests, `config show`).
+    pub fn from_ini_for(ini: &Ini, active: &[&str]) -> Self {
+        let merged = ini.for_platform(active);
+        let ini = &merged;
         let mut c = Self {
             compose_file: ini.get_nonempty("docker-compose", "file").map(util::expand_tilde),
             root_path: ini.get_nonempty("docker-compose", "root_path").map(util::expand_tilde),
@@ -440,7 +502,13 @@ impl Config {
             let text = util::read_text(p)?;
             let ini = Ini::parse(&text).map_err(|e| DdfError::config(format!("{}: {e}", p.display())))?;
             let mut c = Self::from_ini(&ini);
-            c.source = Some(p.clone());
+            let abs = std::fs::canonicalize(p)
+                .map(|a| crate::pathx::simplify_verbatim(&a))
+                .unwrap_or_else(|_| p.clone());
+            if let Some(dir) = abs.parent() {
+                c.anchor(dir);
+            }
+            c.source = Some(abs);
             crate::debug!("loaded configuration from {}", p.display());
             c
         } else {
@@ -450,13 +518,33 @@ impl Config {
         Ok(cfg)
     }
 
+    /// Make relative paths from the configuration file relative to that file's directory.
+    pub fn anchor(&mut self, dir: &Path) {
+        let fix = |p: &mut PathBuf| {
+            if !p.as_os_str().is_empty() && !p.is_absolute() && !p.to_string_lossy().starts_with(['/', '\\'])
+            {
+                *p = util::normalize_path(&dir.join(&*p));
+            }
+        };
+        if let Some(p) = self.compose_file.as_mut() {
+            fix(p);
+        }
+        if let Some(p) = self.root_path.as_mut() {
+            fix(p);
+        }
+        fix(&mut self.backup.directory);
+        fix(&mut self.cache.dir);
+    }
+
     /// Directory used to resolve Dockerfiles and build contexts: `root_path` when it
     /// is an existing directory, otherwise the directory of the compose file.
     pub fn base_dir(&self, compose_file: &Path) -> PathBuf {
         if let Some(root) = self.root_path.as_ref().filter(|p| p.is_dir()) {
             return root.clone();
         }
-        let abs = std::fs::canonicalize(compose_file).unwrap_or_else(|_| compose_file.to_path_buf());
+        let abs = std::fs::canonicalize(compose_file)
+            .map(|a| crate::pathx::simplify_verbatim(&a))
+            .unwrap_or_else(|_| compose_file.to_path_buf());
         abs.parent().map_or_else(|| PathBuf::from("."), Path::to_path_buf)
     }
 
@@ -503,19 +591,34 @@ pub fn discover_compose_file(start: &Path) -> Option<PathBuf> {
     None
 }
 
+/// Accept a file or a directory (then the compose file inside it is used).
+fn file_or_dir(p: &Path) -> Result<PathBuf> {
+    let p = util::expand_tilde(&p.to_string_lossy());
+    if p.is_dir() {
+        for name in COMPOSE_FILE_NAMES {
+            let cand = p.join(name);
+            if cand.is_file() {
+                return Ok(cand);
+            }
+        }
+        return Err(DdfError::not_found(format!("No compose file found in directory {}.", p.display())));
+    }
+    Ok(p)
+}
+
 /// Decide which compose file to operate on: CLI flag, configuration, then discovery.
 pub fn resolve_compose_file(cli: Option<&Path>, cfg: &Config) -> Result<PathBuf> {
     if let Some(p) = cli {
-        return Ok(p.to_path_buf());
+        return file_or_dir(p);
     }
     if let Some(p) = &cfg.compose_file {
-        return Ok(p.clone());
+        return file_or_dir(p);
     }
     let cwd = std::env::current_dir().ctx(|| "determining current directory".to_string())?;
     discover_compose_file(&cwd).ok_or_else(|| {
         DdfError::not_found(
-            "No compose file found. Use -c/--file, set [docker-compose] file in ddf.ini, \
-             or export DDF_COMPOSE_FILE.",
+            "No compose file found. Use -c/--file, set [docker-compose] file in ddf.ini \
+             (see `ddf config init`), or export DDF_COMPOSE_FILE.",
         )
     })
 }
@@ -657,5 +760,54 @@ keep = 5
     fn explicit_config_must_exist() {
         let e = Config::load(Some(Path::new("/definitely/not/here.ini"))).unwrap_err();
         assert!(e.to_string().contains("not found"));
+    }
+
+    #[test]
+    fn repeated_key_typo_is_tolerated() {
+        let ini = Ini::parse("[docker-compose]\nfile = file = C:\\PROJECTS\\docker-compose.yml\nroot_path = \"root_path: c:\\P\"\n").unwrap();
+        assert_eq!(ini.get("docker-compose", "file"), Some("C:\\PROJECTS\\docker-compose.yml"));
+        assert_eq!(ini.get("docker-compose", "root_path"), Some("c:\\P"));
+        let ini = Ini::parse("[a]\nfile = filename.yml\n").unwrap();
+        assert_eq!(ini.get("a", "file"), Some("filename.yml"));
+    }
+
+    #[test]
+    fn platform_sections_override_base() {
+        let ini = Ini::parse("[docker-compose]\nfile = base.yml\nroot_path = /r\n[docker-compose.windows]\nfile = C:\\w.yml\n[docker-compose.linux]\nfile = /l.yml\n[docker-compose.unix]\nfile = /u.yml\nroot_path =\n").unwrap();
+        let w = Config::from_ini_for(&ini, &["windows"]);
+        assert_eq!(w.compose_file, Some(PathBuf::from("C:\\w.yml")));
+        let l = Config::from_ini_for(&ini, &["unix", "linux"]);
+        assert_eq!(l.compose_file, Some(PathBuf::from("/l.yml")));
+        assert_eq!(l.root_path, Some(PathBuf::from("/r"))); // empty override is ignored
+        let m = Config::from_ini_for(&ini, &["unix", "macos"]);
+        assert_eq!(m.compose_file, Some(PathBuf::from("/u.yml")));
+        assert_eq!(Config::from_ini_for(&ini, &[]).compose_file, Some(PathBuf::from("base.yml")));
+    }
+
+    #[test]
+    fn relative_config_paths_are_anchored_to_the_ini_directory() {
+        let mut c = Config {
+            compose_file: Some(PathBuf::from("../x/c.yml")),
+            root_path: Some(PathBuf::from("/abs")),
+            ..Config::default()
+        };
+        c.anchor(Path::new("/etc/ddf"));
+        assert_eq!(c.compose_file, Some(PathBuf::from("/etc/x/c.yml")));
+        assert_eq!(c.root_path, Some(PathBuf::from("/abs")));
+    }
+
+    #[test]
+    fn compose_file_may_be_a_directory() {
+        let dir = TempDir::new();
+        dir.write("proj/docker-compose.yml", "services: {}\n");
+        dir.write("empty/readme.txt", "x");
+        let ok = resolve_compose_file(Some(&dir.path().join("proj")), &Config::default()).unwrap();
+        assert!(ok.ends_with("docker-compose.yml"));
+        let err = resolve_compose_file(Some(&dir.path().join("empty")), &Config::default()).unwrap_err();
+        assert!(err.to_string().starts_with("No compose file found in directory"));
+        // quotes and ~ in the CLI value are cleaned up too
+        let quoted = format!("\"{}\"", dir.path().join("proj").join("docker-compose.yml").display());
+        let q = resolve_compose_file(Some(Path::new(&quoted)), &Config::default()).unwrap();
+        assert!(q.is_file());
     }
 }

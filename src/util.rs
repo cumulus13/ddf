@@ -135,7 +135,8 @@ pub fn normalize_path(path: &Path) -> PathBuf {
 
 /// Join `rel` onto `base` unless `rel` is already absolute; the result is normalised.
 pub fn resolve_path(base: &Path, rel: &str) -> PathBuf {
-    let p = Path::new(rel);
+    let tidy = crate::pathx::tidy_separators(crate::pathx::strip_quotes(rel), cfg!(windows));
+    let p = Path::new(&tidy);
     if p.is_absolute() {
         normalize_path(p)
     } else {
@@ -151,17 +152,23 @@ pub fn home_dir() -> Option<PathBuf> {
         .map(PathBuf::from)
 }
 
-/// Expand a leading `~` to the home directory.
+/// Expand user supplied path text: quotes, `~`, `%VAR%`/`$VAR`, and separators (see [`crate::pathx`]).
 pub fn expand_tilde(input: &str) -> PathBuf {
-    if input == "~" {
-        return home_dir().unwrap_or_else(|| PathBuf::from(input));
+    let home = home_dir().map(|h| h.to_string_lossy().into_owned());
+    PathBuf::from(crate::pathx::expand(input, cfg!(windows), home.as_deref(), &|k| {
+        env::var(k).ok().filter(|v| !v.is_empty())
+    }))
+}
+
+/// Name of the running platform for configuration sections: `windows`, `macos` or `linux`.
+pub fn platform_name() -> &'static str {
+    if cfg!(windows) {
+        "windows"
+    } else if cfg!(target_os = "macos") {
+        "macos"
+    } else {
+        "linux"
     }
-    if let Some(rest) = input.strip_prefix("~/").or_else(|| input.strip_prefix("~\\")) {
-        if let Some(h) = home_dir() {
-            return h.join(rest);
-        }
-    }
-    PathBuf::from(input)
 }
 
 fn env_dir(name: &str) -> Option<PathBuf> {
@@ -413,8 +420,7 @@ mod tests {
             vec![r"C:\Program Files\Notepad++\notepad++.exe", "-multiInst"]
         );
         assert_eq!(shell_split("  a   'b c' "), vec!["a", "b c"]);
-        // assert!(shell_split("   ").is_empty());
-        assert_eq!(shell_split(" "), [] as [std::string::String; 0]);
+        assert!(shell_split("   ").is_empty());
         assert_eq!(shell_split("\"\""), vec![""]);
     }
 

@@ -168,6 +168,18 @@ pub struct Cli {
     /// Restore the compose file from a backup.
     #[arg(long)]
     pub restore: bool,
+    /// Create a default ddf.ini (`ddf config init`).
+    #[arg(long)]
+    pub config_init: bool,
+    /// Show where ddf looks for ddf.ini (`ddf config path`).
+    #[arg(long)]
+    pub config_path: bool,
+    /// Show the effective configuration (`ddf config show`).
+    #[arg(long)]
+    pub config_show: bool,
+    /// Overwrite an existing file (`config init`).
+    #[arg(long)]
+    pub force: bool,
     /// Clear the parse cache.
     #[arg(long)]
     pub cache_flush: bool,
@@ -229,6 +241,10 @@ impl From<Cli> for Options {
             backups: c.backups,
             restore: c.restore,
             cache_flush: c.cache_flush,
+            config_init: c.config_init,
+            config_path: c.config_path,
+            config_show: c.config_show,
+            force: c.force,
         }
     }
 }

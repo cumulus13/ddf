@@ -39,7 +39,15 @@ pub struct ComposeFile {
 impl ComposeFile {
     fn read_checked(path: &Path) -> Result<Vec<u8>> {
         if !path.is_file() {
-            return Err(DdfError::not_found(format!("The file {} does not exist.", path.display())));
+            let shown = if path.is_absolute() {
+                path.to_path_buf()
+            } else {
+                std::env::current_dir().map_or_else(|_| path.to_path_buf(), |c| util::normalize_path(&c.join(path)))
+            };
+            return Err(DdfError::not_found(format!(
+                "The file {} does not exist. (Check `ddf config show` for the configured path.)",
+                shown.display()
+            )));
         }
         let bytes = fs::read(path).map_err(|e| {
             if e.kind() == std::io::ErrorKind::PermissionDenied {

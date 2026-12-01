@@ -505,10 +505,19 @@ fn tokenize_line(line: &str, lang: Lang) -> Vec<(Tok, String)> {
 
 /// Highlight `code`. Lines are joined with `\n` (no trailing newline).
 pub fn render(code: &str, opts: &Options<'_>, sys: ColorSystem) -> String {
+    render_cols(code, opts, sys, super::terminal_cols())
+}
+
+/// Like [`render`] with an explicit terminal width. Background padding never reaches the
+/// last column: a line that exactly fills the terminal makes Windows consoles and many
+/// emulators wrap early, which showed up as an extra blank line after every line.
+pub fn render_cols(code: &str, opts: &Options<'_>, sys: ColorSystem, cols: usize) -> String {
     let theme = Theme::get(opts.theme);
     let lines: Vec<String> = code.lines().map(|l| l.trim_end_matches('\r').replace('\t', "    ")).collect();
     let digits = lines.len().max(1).to_string().len();
-    let max_width = lines.iter().map(|l| l.chars().count()).max().unwrap_or(0);
+    let gutter = if opts.line_numbers { digits + 3 } else { 0 };
+    let budget = cols.saturating_sub(1 + gutter); // keep the last column free
+    let max_width = lines.iter().map(|l| l.chars().count()).max().unwrap_or(0).min(budget);
     let colored = sys != ColorSystem::None;
     let mut out: Vec<String> = Vec::with_capacity(lines.len());
 
@@ -527,8 +536,10 @@ pub fn render(code: &str, opts: &Options<'_>, sys: ColorSystem) -> String {
                 buf.push_str(&theme.style(tok).paint(&text, sys));
             }
             if theme.bg.is_some() {
-                let pad = max_width.saturating_sub(line.chars().count()) + 1;
-                buf.push_str(&theme.plain.paint(&" ".repeat(pad), sys));
+                let pad = max_width.saturating_sub(line.chars().count());
+                if pad > 0 {
+                    buf.push_str(&theme.plain.paint(&" ".repeat(pad), sys));
+                }
             }
         } else {
             buf.push_str(line);
@@ -549,6 +560,24 @@ mod tests {
 
     fn kinds(line: &str, lang: Lang) -> Vec<(Tok, String)> {
         tokenize_line(line, lang)
+    }
+
+    #[test]
+    fn background_padding_never_fills_the_terminal_width() {
+        let code = "short\nthis is a considerably longer line of text\nx\n";
+        let o = Options { lang: Lang::Plain, theme: "fruity", line_numbers: true };
+        for cols in [20usize, 30, 40, 80] {
+            let out = render_cols(code, &o, ColorSystem::TrueColor, cols);
+            let first = crate::util::strip_ansi(out.lines().next().unwrap());
+            assert!(crate::ui::width(&first) < cols, "cols={cols}: {first:?}");
+        }
+    }
+
+    #[test]
+    fn crlf_input_gives_one_line_per_line() {
+        let o = Options { lang: Lang::Dockerfile, theme: "plain", line_numbers: false };
+        let out = render_cols("FROM a\r\nRUN b\r\n\r\nCMD c\r\n", &o, ColorSystem::None, 80);
+        assert_eq!(out, "FROM a\nRUN b\n\nCMD c");
     }
 
     #[test]

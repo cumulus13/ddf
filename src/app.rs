@@ -21,6 +21,10 @@ pub fn run(opts: Options, raw_args: &[String]) -> Result<i32> {
     }
     crate::debug!("options: {opts:?}");
 
+    if opts.is_config_command() {
+        return crate::confcmd::run(&opts);
+    }
+
     let cfg = Config::load(opts.config.as_deref())?;
     if let Some(src) = &cfg.source {
         crate::debug!("config loaded from {}", src.display());

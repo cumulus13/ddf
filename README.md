@@ -47,6 +47,8 @@ ddf api -rn backend       # rename (depends_on/links/network_mode are updated)
 ddf api -dd api2          # duplicate (placed right after the original)
 ddf api -e                # edit its Dockerfile      (-r: show, -en: entrypoint, -ed: edit it)
 ddf --backups             # list backups;  ddf --restore  to roll back
+ddf config init           # create ddf.ini (platform sections: [x.windows]/[x.linux]/[x.macos])
+ddf config show           # effective configuration;  ddf config path = search order
 ```
 
 Full reference: **[docs/usage.md](docs/usage.md)**.

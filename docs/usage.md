@@ -53,6 +53,11 @@ Flags can be combined; actions run in a fixed order (devices, volumes, VOLUMES, 
 ports, detail, set-dockerfile, read, edit, service ops, backups). `--set-dockerfile X -e` therefore edits the
 *new* Dockerfile.
 
+## Config commands
+
+`ddf config init [--force]`, `ddf config path`, `ddf config show` — see [configuration](configuration.md).
+`-c` accepts a file **or a directory** containing a compose file.
+
 ## Exit codes
 
 | Code | Meaning |

@@ -99,6 +99,14 @@ pub struct Options {
     pub restore: bool,
     /// `--cache-flush`.
     pub cache_flush: bool,
+    /// `config init`.
+    pub config_init: bool,
+    /// `config path`.
+    pub config_path: bool,
+    /// `config show`.
+    pub config_show: bool,
+    /// `--force` (overwrite in `config init`).
+    pub force: bool,
 }
 
 impl Default for Options {
@@ -147,6 +155,10 @@ impl Default for Options {
             backups: false,
             restore: false,
             cache_flush: false,
+            config_init: false,
+            config_path: false,
+            config_show: false,
+            force: false,
         }
     }
 }
@@ -177,10 +189,24 @@ pub const LEGACY_FLAGS: &[(&str, &str)] = &[
 pub fn normalize_args<I: IntoIterator<Item = String>>(args: I) -> Vec<String> {
     let mut out = Vec::new();
     let mut literal = false;
+    let mut pending_config = false;
     for (i, a) in args.into_iter().enumerate() {
         if i == 0 || literal {
             out.push(a);
             continue;
+        }
+        if i == 1 && a == "config" {
+            // `ddf config init|path|show` → `--config-init|--config-path|--config-show`
+            pending_config = true;
+            continue;
+        }
+        if pending_config && i == 2 {
+            pending_config = false;
+            if matches!(a.as_str(), "init" | "path" | "show") {
+                out.push(format!("--config-{a}"));
+                continue;
+            }
+            out.push("config".to_string()); // it was a service name after all
         }
         if a == "--" {
             literal = true;
@@ -201,6 +227,9 @@ pub fn normalize_args<I: IntoIterator<Item = String>>(args: I) -> Vec<String> {
         } else {
             out.push(a);
         }
+    }
+    if pending_config {
+        out.push("config".to_string()); // `ddf config` alone: a service named "config"
     }
     out
 }
@@ -313,6 +342,11 @@ impl Action {
 }
 
 impl Options {
+    /// Is this one of the `config init|path|show` commands?
+    pub fn is_config_command(&self) -> bool {
+        self.config_init || self.config_path || self.config_show
+    }
+
     /// Does the invocation ask the *server* to do something (versus running locally)?
     pub fn is_server_command(&self) -> bool {
         self.server_mode || self.health_check || self.stop_server
@@ -531,6 +565,11 @@ mod tests {
         assert_eq!(v(&["ddf", "--", "-vol"]), ["ddf", "--", "-vol"]);
         assert_eq!(v(&["ddf", "-p", "8080"]), ["ddf", "-p", "8080"]);
         assert_eq!(v(&["-vol"]), ["-vol"]); // program-name slot untouched
+        assert_eq!(v(&["ddf", "config", "init", "--force"]), ["ddf", "--config-init", "--force"]);
+        assert_eq!(v(&["ddf", "config", "path"]), ["ddf", "--config-path"]);
+        assert_eq!(v(&["ddf", "config", "-d"]), ["ddf", "config", "-d"]);
+        assert_eq!(v(&["ddf", "config"]), ["ddf", "config"]);
+        assert_eq!(v(&["ddf", "-d", "config", "show"]), ["ddf", "-d", "config", "show"]);
     }
 
     #[test]

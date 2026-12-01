@@ -163,28 +163,18 @@ mod redis_backend {
 
         fn set(&self, key: &str, value: &[u8], ttl: Option<u64>) -> bool {
             let Some(mut con) = self.con() else { return false };
-            // let mut cmd = match ttl {
-            //     Some(t) => {
-            //         let mut c = redis::cmd("SETEX");
-            //         c.arg(format!("{NS}{key}")).arg(t).arg(value);
-            //         c
-            //     }
-            //     None => {
-            //         let mut c = redis::cmd("SET");
-            //         c.arg(format!("{NS}{key}")).arg(value);
-            //         c
-            //     }
-            // };
-            let mut cmd = if let Some(t) = ttl {
-                let mut c = redis::cmd("SETEX");
-                c.arg(format!("{NS}{key}")).arg(t).arg(value);
-                c
-            } else {
-                let mut c = redis::cmd("SET");
-                c.arg(format!("{NS}{key}")).arg(value);
-                c
+            let mut cmd = match ttl {
+                Some(t) => {
+                    let mut c = redis::cmd("SETEX");
+                    c.arg(format!("{NS}{key}")).arg(t).arg(value);
+                    c
+                }
+                None => {
+                    let mut c = redis::cmd("SET");
+                    c.arg(format!("{NS}{key}")).arg(value);
+                    c
+                }
             };
-
             cmd.query::<()>(&mut con).is_ok()
         }
 

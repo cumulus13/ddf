@@ -135,6 +135,33 @@ pub fn detect(choice: ColorChoice, env: &DetectEnv) -> ColorSystem {
     }
 }
 
+/// Terminal width in columns (`COLUMNS`, then `stty size` / `mode con`, default 80; cached).
+pub fn terminal_cols() -> usize {
+    static COLS: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+    *COLS.get_or_init(|| {
+        if let Some(n) =
+            std::env::var("COLUMNS").ok().and_then(|v| v.trim().parse::<usize>().ok()).filter(|n| *n >= 20)
+        {
+            return n;
+        }
+        let out = if cfg!(windows) {
+            std::process::Command::new("cmd").args(["/c", "mode", "con"]).output().ok()
+        } else {
+            std::process::Command::new("stty").arg("size").stdin(std::process::Stdio::inherit()).output().ok()
+        };
+        let text = out.map(|o| String::from_utf8_lossy(&o.stdout).into_owned()).unwrap_or_default();
+        let parsed = if cfg!(windows) {
+            text.lines()
+                .find(|l| l.contains("Columns") || l.contains("Kolom"))
+                .and_then(|l| l.rsplit(':').next())
+                .and_then(|v| v.trim().parse::<usize>().ok())
+        } else {
+            text.split_whitespace().nth(1).and_then(|v| v.parse::<usize>().ok())
+        };
+        parsed.filter(|n| *n >= 20).unwrap_or(80)
+    })
+}
+
 /// Initialise global color handling. Call once at start-up.
 pub fn init(choice: ColorChoice) {
     let sys = detect(choice, &DetectEnv::capture());

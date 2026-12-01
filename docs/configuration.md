@@ -10,6 +10,49 @@ flowchart LR
 
 The first existing file wins. **Environment variables override the file**, command-line flags override both.
 
+## Commands
+
+```bash
+ddf config init            # write a starter ddf.ini to the config dir (detects ./docker-compose.yml)
+ddf config init --force    # overwrite (old file kept as ddf.ini.bak); honours --config FILE as target
+ddf config path            # search order: ✅ active / ⚪ shadowed / · missing, plus data/cache dirs
+ddf config show            # effective settings after platform sections + environment (secrets masked)
+```
+
+Default config location: Windows `%APPDATA%\ddf\ddf.ini`, Linux `~/.config/ddf/ddf.ini`,
+macOS `~/.config/ddf/ddf.ini`. (A compose service literally named `config` still works:
+the shortcut only applies when it is followed by `init`, `path` or `show`.)
+
+## Platform sections
+
+`[name.windows]`, `[name.linux]`, `[name.macos]` and `[name.unix]` (linux + macOS) override `[name]` on that
+platform only; other platforms' sections are ignored. Empty values do not override. Order of precedence:
+`[name]` < `[name.unix]` < `[name.<os>]`. One `ddf.ini` can therefore be shared by a Windows laptop, a
+Linux server and a Mac:
+
+```ini
+[docker-compose.windows]
+file = C:\PROJECTS\docker-compose.yml
+[docker-compose.linux]
+file = ~/projects/docker-compose.yml
+[editor.windows]
+names = subl, notepad++
+[editor.unix]
+names = nvim, nano
+```
+
+## Path rules (everywhere: ini, environment, `-c`, `-sd`, compose files)
+
+* Surrounding quotes are removed; `~`, `%VAR%`, `$VAR` and `${VAR}` are expanded (unknown variables stay as written).
+* On Windows `/` and `\` are both accepted and doubled backslashes collapse (`C:\\PROJECTS\\x` = `C:\PROJECTS\x`);
+  UNC paths (`\\server\share`) are kept.
+* **Relative paths in `ddf.ini` are relative to the ini file's directory**; relative paths on the command line
+  are relative to the current directory; build contexts and Dockerfiles are relative to the compose file (or
+  `root_path` when it exists).
+* `-c` / `file =` may point to a **directory**: the compose file inside is used.
+* Windows `\\?\` verbatim prefixes are stripped before paths are shown or passed to editors.
+* Typo tolerance: `file = file = C:\x` is read as `C:\x`.
+
 ## `ddf.ini`
 
 ```ini

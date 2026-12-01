@@ -1,5 +1,14 @@
 # Changelog
 
+## 1.0.6 — 2026-12-01
+### Added
+`ddf config init|path|show`; platform sections (`[docker-compose.windows]` …); path expansion (`~`, `%VAR%`,
+`$VAR`, quotes, mixed/doubled separators, UNC); `-c`/`file=` may be a directory; relative ini paths anchor to
+the ini file; `\\?\` prefix stripping.
+### Fixed
+`-r`/syntax output added an extra newline per line when the background padding filled the terminal width.
+`file = file = path` in ddf.ini no longer breaks path lookup. Missing-file errors now show the absolute path.
+
 ## 1.0.0 — 2026-11-30
 Rust rewrite of the Python DDF 0.37.12. See [docs/migration.md](docs/migration.md).
 
