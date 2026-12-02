@@ -4,7 +4,9 @@
 //! executes the [`Action`]s planned by [`Options::plan`]. Each feature exists exactly
 //! once here (the Python tool implemented several of them two or three times).
 
+use std::cell::RefCell;
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 
 use crate::backup::BackupManager;
 use crate::cache::Cache;
@@ -16,6 +18,7 @@ use crate::error::{DdfError, Result};
 use crate::matcher;
 use crate::options::{Action, Options};
 use crate::ports::{self, Protocol};
+use crate::project::Project;
 use crate::select;
 use crate::ui::{esc, highlight, prompt};
 use crate::yaml::{self, Value};
@@ -37,6 +40,7 @@ pub struct App {
     /// Backup manager.
     pub backups: BackupManager,
     editor: Editor,
+    project: RefCell<Option<Rc<Project>>>,
 }
 
 impl App {
@@ -46,7 +50,7 @@ impl App {
         let cache = Cache::from_settings(&cfg.cache);
         let backups = BackupManager::new(&cfg.backup);
         let editor = Editor::new(cfg.editor_candidates());
-        Ok(Self { opts, cfg, compose_path, cache, backups, editor })
+        Ok(Self { opts, cfg, compose_path, cache, backups, editor, project: RefCell::new(None) })
     }
 
     fn edit_opts(&self) -> EditOptions {
@@ -57,8 +61,44 @@ impl App {
         self.cfg.base_dir(&self.compose_path)
     }
 
+    /// The whole project (root file + includes), loaded once per run and after every write.
+    fn project(&self) -> Result<Rc<Project>> {
+        if let Some(p) = self.project.borrow().as_ref() {
+            return Ok(Rc::clone(p));
+        }
+        let p = Rc::new(Project::load(&self.compose_path, &self.cache)?);
+        self.report(&p);
+        *self.project.borrow_mut() = Some(Rc::clone(&p));
+        Ok(p)
+    }
+
+    fn report(&self, p: &Project) {
+        for w in &p.warnings {
+            crate::esay!("⚠️ [yellow]{}[/]", esc(w));
+        }
+    }
+
+    fn invalidate(&self) {
+        *self.project.borrow_mut() = None;
+        self.cache.invalidate_prefix("doc:");
+    }
+
     fn read(&self) -> Result<ComposeFile> {
-        ComposeFile::load(&self.compose_path, &self.cache)
+        Ok(self.project()?.merged.clone())
+    }
+
+    /// Fresh (uncached) project plus the selected service and the file that defines it.
+    fn pick_origin(&self, what: &str) -> Result<(Project, String, PathBuf)> {
+        let p = Project::load_fresh(&self.compose_path)?;
+        self.report(&p);
+        let name = self.pick(&p.merged, what)?;
+        let file = p.origin(&name).map_or_else(|| self.compose_path.clone(), |o| o.file.clone());
+        Ok((p, name, file))
+    }
+
+    fn rel(&self, p: &Path) -> String {
+        let root = self.compose_path.parent().unwrap_or_else(|| Path::new("."));
+        p.strip_prefix(root).unwrap_or(p).display().to_string()
     }
 
     fn fresh(&self) -> Result<ComposeFile> {
@@ -167,15 +207,24 @@ impl App {
         if names.is_empty() {
             say!("⚠️ [yellow]No services found.[/]");
         }
+        let p = self.project()?;
         for (i, n) in names.iter().enumerate() {
-            say!("[bold #AAAAFF]{:>3}.[/] [bold #FFAA00]{}[/]", i + 1, esc(n));
+            let from = match p.origin(n) {
+                Some(o) if p.is_included(n) => format!(" [dim]({})[/]", esc(&self.rel(&o.file))),
+                _ => String::new(),
+            };
+            say!("[bold #AAAAFF]{:>3}.[/] [bold #FFAA00]{}[/]{from}", i + 1, esc(n));
         }
         Ok(())
     }
 
     fn scan(&self) -> Result<i32> {
         let c = self.read()?;
-        let services = c.services().ok_or_else(|| DdfError::invalid("No 'services' section found."))?;
+        let eff = self.project()?.effective_services();
+        if eff.is_empty() {
+            return Err(DdfError::invalid("No 'services' section found."));
+        }
+        let services = &eff;
         let all = ports::service_ports(services);
         let scope = self.scoped(&c);
         let uses = ports::host_uses(&all);
@@ -212,7 +261,11 @@ impl App {
 
     fn list_ports(&self) -> Result<()> {
         let c = self.read()?;
-        let services = c.services().ok_or_else(|| DdfError::invalid("No 'services' section found."))?;
+        let eff = self.project()?.effective_services();
+        if eff.is_empty() {
+            return Err(DdfError::invalid("No 'services' section found."));
+        }
+        let services = &eff;
         let scope = self.scoped(&c);
         let all: Vec<_> =
             ports::service_ports(services).into_iter().filter(|s| scope.contains(&s.service)).collect();
@@ -244,8 +297,11 @@ impl App {
 
     fn find_port(&self, query: &str) -> Result<()> {
         let (port, proto) = ports::parse_query(query)?;
-        let c = self.read()?;
-        let services = c.services().ok_or_else(|| DdfError::invalid("No 'services' section found."))?;
+        let eff = self.project()?.effective_services();
+        if eff.is_empty() {
+            return Err(DdfError::invalid("No 'services' section found."));
+        }
+        let services = &eff;
         let mut found = 0;
         for s in ports::service_ports(services) {
             for e in &s.entries {
@@ -263,8 +319,11 @@ impl App {
 
     fn check_port(&self, query: &str) -> Result<()> {
         let (port, proto) = ports::parse_query(query)?;
-        let c = self.read()?;
-        let services = c.services().ok_or_else(|| DdfError::invalid("No 'services' section found."))?;
+        let eff = self.project()?.effective_services();
+        if eff.is_empty() {
+            return Err(DdfError::invalid("No 'services' section found."));
+        }
+        let services = &eff;
         let users: Vec<String> = ports::service_ports(services)
             .into_iter()
             .filter(|s| {
@@ -290,9 +349,10 @@ impl App {
 
     fn section(&self, key: &str, emoji: &str, title: &str) -> Result<()> {
         let c = self.read()?;
+        let eff = self.project()?.effective_services();
         let mut any = false;
         for n in self.scoped(&c) {
-            let Some(Value::Sequence(items)) = c.service(&n).and_then(|s| yaml::get(s, key)) else {
+            let Some(Value::Sequence(items)) = eff.get(n.as_str()).and_then(|s| yaml::get(s, key)) else {
                 continue;
             };
             any = true;
@@ -329,8 +389,9 @@ impl App {
             "[bold underline]Hostname[/]".into(),
             "[bold underline]Container[/]".into(),
         ]];
+        let eff = self.project()?.effective_services();
         for n in self.scoped(&c) {
-            let s = c.service(&n);
+            let s = eff.get(n.as_str());
             let h =
                 s.and_then(|s| yaml::get(s, "hostname")).and_then(yaml::scalar).unwrap_or_else(|| "-".into());
             let k = s
@@ -354,7 +415,12 @@ impl App {
         let name = self.pick(&c, "showing details")?;
         let svc =
             c.service(&name).ok_or_else(|| DdfError::not_found(format!("Service '{name}' not found.")))?;
-        say!("📦 [bold #FFAA00]{}[/]", esc(&name));
+        let p = self.project()?;
+        let from = match p.origin(&name) {
+            Some(o) if p.is_included(&name) => format!(" [dim]({})[/]", esc(&self.rel(&o.file))),
+            _ => String::new(),
+        };
+        say!("📦 [bold #FFAA00]{}[/]{from}", esc(&name));
         if self.opts.json {
             print_json(&yaml::to_json(svc));
         } else {
@@ -376,10 +442,17 @@ impl App {
 
     // ------------------------------------------------------------ dockerfile helpers
 
-    fn build_of(&self, c: &ComposeFile, name: &str) -> Result<dockerfile::BuildInfo> {
-        let svc =
-            c.service(name).ok_or_else(|| DdfError::not_found(format!("Service '{name}' not found.")))?;
-        dockerfile::build_info(svc, &self.base())?
+    fn build_of(&self, name: &str) -> Result<dockerfile::BuildInfo> {
+        let p = self.project()?;
+        let svc = p
+            .merged
+            .service(name)
+            .ok_or_else(|| DdfError::not_found(format!("Service '{name}' not found.")))?;
+        let base = match p.origin(name) {
+            Some(o) if o.file != p.root => crate::pathx::simplify_verbatim(&o.dir),
+            _ => self.base(),
+        };
+        dockerfile::build_info(svc, &base)?
             .ok_or_else(|| DdfError::not_found(format!("Service '{name}' has no 'build' section.")))
     }
 
@@ -389,7 +462,7 @@ impl App {
     ) -> Result<(String, dockerfile::BuildInfo, Vec<dockerfile::Instruction>)> {
         let c = self.read()?;
         let name = self.pick(&c, name_for)?;
-        let b = self.build_of(&c, &name)?;
+        let b = self.build_of(&name)?;
         if !b.dockerfile.is_file() {
             return Err(DdfError::not_found(format!("Dockerfile not found: {}", b.dockerfile.display())));
         }
@@ -401,7 +474,7 @@ impl App {
     fn read_dockerfile(&self) -> Result<()> {
         let c = self.read()?;
         let name = self.pick(&c, "reading the Dockerfile")?;
-        let b = self.build_of(&c, &name)?;
+        let b = self.build_of(&name)?;
         let text = compose::read_file_text(&b.dockerfile)
             .map_err(|_| DdfError::not_found(format!("Dockerfile not found: {}", b.dockerfile.display())))?;
         say!("🐳 [bold #00FFFF]{}[/]", esc(&b.dockerfile.display().to_string()));
@@ -447,7 +520,7 @@ impl App {
     fn edit_dockerfile(&self) -> Result<()> {
         let c = self.read()?;
         let name = self.pick(&c, "editing the Dockerfile")?;
-        let b = self.build_of(&c, &name)?;
+        let b = self.build_of(&name)?;
         if !b.dockerfile.is_file() {
             return Err(DdfError::not_found(format!("Dockerfile not found: {}", b.dockerfile.display())));
         }
@@ -482,11 +555,14 @@ impl App {
     }
 
     fn edit_service(&self) -> Result<()> {
-        let c = self.fresh()?;
-        let name = self.pick(&c, "editing a service")?;
-        let current = c.service(&name).cloned().unwrap_or(Value::Null);
+        let (_, name, file) = self.pick_origin("editing a service")?;
+        let current = ComposeFile::load_fresh(&file)?.service(&name).cloned().unwrap_or(Value::Null);
         let initial = yaml::dump(&current)?;
-        say!("📝 [bold cyan]Editing service:[/] [bold #FFAA00]{}[/]", esc(&name));
+        say!(
+            "📝 [bold cyan]Editing service:[/] [bold #FFAA00]{}[/] [dim]({})[/]",
+            esc(&name),
+            esc(&self.rel(&file))
+        );
         let n = name.clone();
         let edited = self.editor.edit_text_validated(&initial, ".yml", &self.edit_opts(), &move |t| {
             Self::parse_service_snippet(t, &n)
@@ -496,9 +572,10 @@ impl App {
             return Ok(());
         };
         // re-load right before writing so edits made elsewhere meanwhile are not lost
-        let mut c = self.fresh()?;
+        let mut c = ComposeFile::load_fresh(&file)?;
         c.replace_service(&name, value)?;
         c.save(&self.backups, "edit-service", Some(&name), &self.cache)?;
+        self.invalidate();
         say!("✅ [bold green]Service '{}' updated.[/]", esc(&name));
         Ok(())
     }
@@ -508,8 +585,8 @@ impl App {
             .pattern()
             .ok_or_else(|| DdfError::invalid("No service name provided for creating a new service."))?;
         compose::validate_service_name(name)?;
-        let c = self.fresh()?;
-        if c.service(name).is_some() {
+        let existing = Project::load_fresh(&self.compose_path)?;
+        if existing.merged.service(name).is_some() {
             return Err(DdfError::invalid(format!("Service '{name}' already exists.")));
         }
         let template = "image: \n# ports:\n#   - \"8080:80\"\n";
@@ -525,15 +602,17 @@ impl App {
         let mut c = self.fresh()?;
         c.add_service(name, Some(value))?;
         c.save(&self.backups, "new-service", Some(name), &self.cache)?;
+        self.invalidate();
         say!("✅ [bold green]Service '{}' created.[/]", esc(name));
         Ok(())
     }
 
     fn set_dockerfile(&self, path: &str) -> Result<()> {
-        let mut c = self.fresh()?;
-        let name = self.pick(&c, "setting the Dockerfile")?;
+        let (_, name, file) = self.pick_origin("setting the Dockerfile")?;
+        let mut c = ComposeFile::load_fresh(&file)?;
         c.set_dockerfile(&name, path)?;
         c.save(&self.backups, "set-dockerfile", Some(&name), &self.cache)?;
+        self.invalidate();
         say!("✅ [bold green]Dockerfile of '{}' set to[/] [yellow]{}[/]", esc(&name), esc(path));
         Ok(())
     }
@@ -542,28 +621,44 @@ impl App {
 
     fn rename(&self, new: &str) -> Result<()> {
         compose::validate_service_name(new)?;
-        let mut c = self.fresh()?;
-        let old = self.pick(&c, "renaming a service")?;
-        let refs = c.rename_service(&old, new)?;
+        let (p, old, file) = self.pick_origin("renaming a service")?;
+        if p.merged.service(new).is_some() {
+            return Err(DdfError::invalid(format!("Service '{new}' already exists. Cannot rename.")));
+        }
+        let mut c = ComposeFile::load_fresh(&file)?;
+        let mut refs = c.rename_service(&old, new)?;
         c.save(&self.backups, "rename-service", Some(&format!("{old} -> {new}")), &self.cache)?;
+        // references in the other files of the project (depends_on across includes)
+        for other in p.files.iter().filter(|f| **f != file) {
+            let mut oc = ComposeFile::load_fresh(other)?;
+            let n = oc.rename_references(&old, new);
+            if n > 0 {
+                oc.save(&self.backups, "rename-references", Some(&format!("{old} -> {new}")), &self.cache)?;
+                refs += n;
+            }
+        }
+        self.invalidate();
         say!("✅ [bold green]Renamed[/] [bold #FFAA00]{}[/] → [bold #00FFFF]{}[/] ([cyan]{refs}[/] reference(s) updated)", esc(&old), esc(new));
         Ok(())
     }
 
     fn duplicate(&self, new: &str) -> Result<()> {
         compose::validate_service_name(new)?;
-        let mut c = self.fresh()?;
-        let src = self.pick(&c, "duplicating a service")?;
+        let (p, src, file) = self.pick_origin("duplicating a service")?;
+        if p.merged.service(new).is_some() {
+            return Err(DdfError::invalid(format!("Service '{new}' already exists.")));
+        }
+        let mut c = ComposeFile::load_fresh(&file)?;
         c.duplicate_service(&src, new)?;
         c.save(&self.backups, "duplicate-service", Some(&format!("{src} -> {new}")), &self.cache)?;
+        self.invalidate();
         say!("✅ [bold green]Duplicated[/] [bold #FFAA00]{}[/] → [bold #00FFFF]{}[/]", esc(&src), esc(new));
         Ok(())
     }
 
     fn remove(&self) -> Result<()> {
-        let mut c = self.fresh()?;
-        let name = self.pick(&c, "removing a service")?;
-        let deps = c.dependents(&name);
+        let (p, name, file) = self.pick_origin("removing a service")?;
+        let deps = p.merged.dependents(&name);
         if !deps.is_empty() {
             say!("⚠️ [bold yellow]Still referenced by:[/] [cyan]{}[/]", esc(&deps.join(", ")));
         }
@@ -571,8 +666,10 @@ impl App {
         {
             return Err(DdfError::Cancelled);
         }
+        let mut c = ComposeFile::load_fresh(&file)?;
         c.remove_service(&name)?;
         c.save(&self.backups, "remove-service", Some(&name), &self.cache)?;
+        self.invalidate();
         say!("✅ [bold green]Service '{}' removed.[/]", esc(&name));
         Ok(())
     }
@@ -605,8 +702,8 @@ impl App {
         let c = self.read()?;
         let src = self.pick(&c, "cloning a Dockerfile")?;
         let dst = select::select_one(&c, target, "\n🔢 [bold #FFFF00]Select target service number:[/] ")?;
-        let sb = self.build_of(&c, &src)?;
-        let db = self.build_of(&c, &dst)?;
+        let sb = self.build_of(&src)?;
+        let db = self.build_of(&dst)?;
         let text = compose::read_file_text(&sb.dockerfile)?;
         if db.dockerfile.exists() {
             self.backups.create(&db.dockerfile, "overwrite-dockerfile", Some(&dst));

@@ -45,7 +45,7 @@ pub fn select_one(compose: &ComposeFile, pattern: &str, prompt_markup: &str) -> 
     for (i, name) in found.iter().enumerate() {
         crate::say!("    [bold #AAAAFF]{:0>width$}.[/] [bold #FFAA00]{}[/]", i + 1, esc(name));
     }
-    let idx = prompt::choose(prompt_markup, found.len())?;
+    let idx = prompt::choose_named(prompt_markup, &found)?;
     Ok(found[idx].clone())
 }
 

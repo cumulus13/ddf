@@ -27,6 +27,7 @@ pub mod notify;
 pub mod options;
 pub mod pathx;
 pub mod ports;
+pub mod project;
 pub mod select;
 pub mod server;
 pub mod ui;

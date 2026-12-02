@@ -42,7 +42,8 @@ impl ComposeFile {
             let shown = if path.is_absolute() {
                 path.to_path_buf()
             } else {
-                std::env::current_dir().map_or_else(|_| path.to_path_buf(), |c| util::normalize_path(&c.join(path)))
+                std::env::current_dir()
+                    .map_or_else(|_| path.to_path_buf(), |c| util::normalize_path(&c.join(path)))
             };
             return Err(DdfError::not_found(format!(
                 "The file {} does not exist. (Check `ddf config show` for the configured path.)",
@@ -99,6 +100,23 @@ impl ComposeFile {
         let hash = util::sha256_hex(&bytes);
         let doc = Self::parse_bytes(path, &bytes)?;
         Ok(Self { path: path.to_path_buf(), doc, hash })
+    }
+
+    /// Build from an already assembled document (used for merged multi-file projects).
+    pub(crate) fn from_parts(path: &Path, doc: Value, hash: String) -> Self {
+        Self { path: path.to_path_buf(), doc, hash }
+    }
+
+    /// Update references to service `old` after it was renamed in another file.
+    /// Returns the number of updated references.
+    pub fn rename_references(&mut self, old: &str, new: &str) -> usize {
+        let mut n = 0;
+        if matches!(self.doc.get("services"), Some(Value::Mapping(_))) {
+            for (_, svc) in self.services_mut().iter_mut() {
+                n += rename_refs(svc, old, new);
+            }
+        }
+        n
     }
 
     /// Parse compose text that does not live on disk (tests, snippets).

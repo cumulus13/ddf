@@ -1,5 +1,16 @@
 # Changelog
 
+## 1.0.7 — 2026-12-03
+### Added
+Multi-file projects: `include:` (short, list and long syntax, nested, cycle-safe), `extends:` (same file or
+another file), `.env` + `${VAR}` interpolation (`:-`, `-`, `:+`, `+`, `?`, `$$`). All commands see services from
+included files; edits, rename (with references in other files), duplicate, remove and `-sd` are written to the
+file that defines the service; `-L`/`-d` show which file a service comes from. See
+[docs/multi-file.md](docs/multi-file.md).
+### Fixed
+Services defined in included files were not detected (`ddf -d hadi` matched `hadiocr-*` instead).
+The "Select service number" prompt now re-asks, accepts a name or unique fragment, and `q`/Enter cancels.
+
 ## 1.0.6 — 2026-12-01
 ### Added
 `ddf config init|path|show`; platform sections (`[docker-compose.windows]` …); path expansion (`~`, `%VAR%`,
