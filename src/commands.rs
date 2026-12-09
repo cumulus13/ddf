@@ -539,25 +539,21 @@ impl App {
         self.edit_path(&path)
     }
 
-    fn parse_service_snippet(text: &str, name: &str) -> Result<Value> {
-        let doc = yaml::parse(text)?;
-        let doc = match doc {
-            Value::Mapping(m) if m.len() == 1 && m.contains_key(name) => {
-                m.get(name).cloned().unwrap_or(Value::Null)
-            }
-            other => other,
-        };
-        match doc {
-            Value::Mapping(_) => Ok(doc),
-            Value::Null => Ok(Value::Mapping(yaml::Mapping::new())),
-            _ => Err(DdfError::Yaml("A service definition must be a YAML mapping.".into())),
-        }
+    /// Raw text of a service as written in the file that defines it.
+    fn raw_block(p: &Project, name: &str) -> Option<String> {
+        let file = &p.origin(name)?.file;
+        ComposeFile::load_fresh(file).ok()?.block_text(name)
     }
 
     fn edit_service(&self) -> Result<()> {
         let (_, name, file) = self.pick_origin("editing a service")?;
-        let current = ComposeFile::load_fresh(&file)?.service(&name).cloned().unwrap_or(Value::Null);
-        let initial = yaml::dump(&current)?;
+        let base = ComposeFile::load_fresh(&file)?;
+        let initial = base.block_text(&name).ok_or_else(|| {
+            DdfError::invalid(format!(
+                "Service '{name}' is not a plain block mapping (flow style or alias); edit {} by hand.",
+                file.display()
+            ))
+        })?;
         say!(
             "📝 [bold cyan]Editing service:[/] [bold #FFAA00]{}[/] [dim]({})[/]",
             esc(&name),
@@ -565,15 +561,19 @@ impl App {
         );
         let n = name.clone();
         let edited = self.editor.edit_text_validated(&initial, ".yml", &self.edit_opts(), &move |t| {
-            Self::parse_service_snippet(t, &n)
+            base.check_block(&n, t).map(|()| t.to_string())
         })?;
-        let Some(value) = edited else {
+        let Some(text) = edited else {
             say!("ℹ️ [yellow]No changes made.[/]");
             return Ok(());
         };
+        if text.trim_end() == initial.trim_end() {
+            say!("ℹ️ [yellow]No changes made.[/]");
+            return Ok(());
+        }
         // re-load right before writing so edits made elsewhere meanwhile are not lost
         let mut c = ComposeFile::load_fresh(&file)?;
-        c.replace_service(&name, value)?;
+        c.replace_service(&name, &text)?;
         c.save(&self.backups, "edit-service", Some(&name), &self.cache)?;
         self.invalidate();
         say!("✅ [bold green]Service '{}' updated.[/]", esc(&name));
@@ -592,15 +592,18 @@ impl App {
         let template = "image: \n# ports:\n#   - \"8080:80\"\n";
         say!("🆕 [bold cyan]Creating service:[/] [bold #FFAA00]{}[/]", esc(name));
         let n = name.to_string();
+        let base = self.fresh()?;
         let edited = self.editor.edit_text_validated(template, ".yml", &self.edit_opts(), &move |t| {
-            Self::parse_service_snippet(t, &n)
+            let mut probe = base.clone();
+            probe.add_service(&n, Some(t))?;
+            Ok(t.to_string())
         })?;
-        let Some(value) = edited else {
+        let Some(text) = edited else {
             say!("ℹ️ [yellow]No changes made; service not created.[/]");
             return Ok(());
         };
         let mut c = self.fresh()?;
-        c.add_service(name, Some(value))?;
+        c.add_service(name, Some(&text))?;
         c.save(&self.backups, "new-service", Some(name), &self.cache)?;
         self.invalidate();
         say!("✅ [bold green]Service '{}' created.[/]", esc(name));
@@ -679,7 +682,10 @@ impl App {
         let name = self.pick(&c, "copying a service")?;
         let svc =
             c.service(&name).ok_or_else(|| DdfError::not_found(format!("Service '{name}' not found.")))?;
-        let text = format!("{name}:\n{}", indent(&yaml::dump(svc)?));
+        let text = match Self::raw_block(&*self.project()?, &name) {
+            Some(t) => t,
+            None => format!("{name}:\n{}", indent(&yaml::dump(svc)?)),
+        };
         self.copy_text(&text, "service definition")
     }
 

@@ -46,7 +46,23 @@ project. New services (`-n`) are added to the root file. Names must be unique ac
 
 Relative build contexts of an included service are resolved against its own file (or `project_directory`).
 
-## Limitation
+## Editing preserves your YAML
 
-Saving re-serializes the YAML file that was changed, so **comments and custom formatting in that file are
-not preserved** (a backup of the original is always made first).
+DDF never re-serializes a file it edits. Every change (`-E`, `-n`, `-rn`, `-dd`, `-rm`, `-sd`) is a
+**text edit of the affected service block only**; the rest of the file is kept byte-for-byte:
+
+- anchors (`&x`), aliases (`*x`) and merge keys (`<<: *x`), including `x-*` extension fields
+- comments, quoting style, blank lines, key order, CRLF line endings and a UTF-8 BOM
+- `include:` and `extends:` entries
+
+Every edit is re-parsed and **integrity-checked** before it is written: text outside `services:`, all top-level keys and every service not named by the operation must be unchanged, otherwise DDF aborts with "Safety check failed" and writes nothing. Invalid results abort too; invalid results abort and leave the file unchanged
+(a backup is made first as well). `-E` shows the service exactly as written (aliases included).
+`-dd` copies the text, so aliases stay aliases (a service's own anchor is not duplicated), and `-rn`
+also updates `depends_on`, `links`, `volumes_from`, `network_mode`/`ipc`/`pid: service:x` and
+same-file `extends`.
+
+## Limitations
+
+- A `services:` section or a service written in flow style (`web: {image: x}` is fine to read, but
+  `-sd` and `-E` refuse to modify values written as `{...}` or `*alias` and tell you to edit by hand).
+- `-sd` on a service whose `build` comes only from a `<<:` merge is refused rather than guessed.

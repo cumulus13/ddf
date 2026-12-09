@@ -9,6 +9,7 @@ use crate::cache::Cache;
 use crate::error::{DdfError, IoContext, Result};
 use crate::util;
 use crate::yaml::{self, Mapping, Value};
+use crate::yamltext::Doc;
 
 const CACHE_VERSION: &str = "v1";
 
@@ -33,6 +34,8 @@ pub fn validate_service_name(name: &str) -> Result<&str> {
 pub struct ComposeFile {
     path: PathBuf,
     doc: Value,
+    /// Original text; every mutation edits this (never re-serialises `doc`).
+    text: String,
     hash: String,
 }
 
@@ -86,12 +89,14 @@ impl ComposeFile {
         let key = format!("doc:{CACHE_VERSION}:{hash}");
         if let Some(json) = cache.get_json(&key) {
             crate::debug!("cache hit for {} ({})", path.display(), cache.backend_name());
-            return Ok(Self { path: path.to_path_buf(), doc: yaml::from_json(&json), hash });
+            let text = String::from_utf8_lossy(&bytes).into_owned();
+            return Ok(Self { path: path.to_path_buf(), doc: yaml::from_json(&json), text, hash });
         }
         crate::debug!("cache miss for {}", path.display());
         let doc = Self::parse_bytes(path, &bytes)?;
         cache.set_json(&key, &yaml::to_json(&doc));
-        Ok(Self { path: path.to_path_buf(), doc, hash })
+        let text = String::from_utf8_lossy(&bytes).into_owned();
+        Ok(Self { path: path.to_path_buf(), doc, text, hash })
     }
 
     /// Load straight from disk (mutating commands - never trust a cache before writing).
@@ -99,24 +104,108 @@ impl ComposeFile {
         let bytes = Self::read_checked(path)?;
         let hash = util::sha256_hex(&bytes);
         let doc = Self::parse_bytes(path, &bytes)?;
-        Ok(Self { path: path.to_path_buf(), doc, hash })
+        let text = String::from_utf8_lossy(&bytes).into_owned();
+        Ok(Self { path: path.to_path_buf(), doc, text, hash })
     }
 
     /// Build from an already assembled document (used for merged multi-file projects).
     pub(crate) fn from_parts(path: &Path, doc: Value, hash: String) -> Self {
-        Self { path: path.to_path_buf(), doc, hash }
+        Self { path: path.to_path_buf(), doc, text: String::new(), hash }
     }
 
     /// Update references to service `old` after it was renamed in another file.
-    /// Returns the number of updated references.
+    /// Returns the number of updated references (text edit; anchors and comments survive).
     pub fn rename_references(&mut self, old: &str, new: &str) -> usize {
-        let mut n = 0;
-        if matches!(self.doc.get("services"), Some(Value::Mapping(_))) {
-            for (_, svc) in self.services_mut().iter_mut() {
-                n += rename_refs(svc, old, new);
+        self.edit(None, |d| Ok(d.rename_refs_all(old, new))).unwrap_or(0)
+    }
+
+    /// Apply a text edit, then verify it before adopting it. On any error the file model is
+    /// left exactly as it was. `touched` lists the services the operation may change
+    /// (`None`: any service); everything else must stay identical.
+    fn edit<T>(&mut self, touched: Option<&[&str]>, f: impl FnOnce(&mut Doc) -> Result<T>) -> Result<T> {
+        if self.text.is_empty() {
+            return Err(DdfError::invalid(
+                "This view is read-only (merged project); edit the file that defines the service.",
+            ));
+        }
+        let before = Doc::parse(&self.text);
+        let mut d = before.clone();
+        let out = f(&mut d)?;
+        let text = d.text();
+        let doc = Self::parse_bytes(&self.path, text.as_bytes()).map_err(|e| {
+            DdfError::Yaml(format!("The edit would produce invalid YAML, nothing was written: {e}"))
+        })?;
+        Self::verify(&self.doc, &doc, &before, &d, touched)?;
+        self.text = text;
+        self.doc = doc;
+        Ok(out)
+    }
+
+    /// Integrity guard: an edit may only change what the operation is meant to change.
+    fn verify(old: &Value, new: &Value, before: &Doc, after: &Doc, touched: Option<&[&str]>) -> Result<()> {
+        let fail = |what: String| {
+            DdfError::invalid(format!(
+                "Safety check failed ({what}). Nothing was written - the file is unchanged. \
+                 Please report this YAML so it can be supported."
+            ))
+        };
+        // 1. text outside `services:` (anchors/x-* fields, comments, volumes, networks, ...)
+        if before.outside_services() != after.outside_services() {
+            return Err(fail("content outside 'services' would change".into()));
+        }
+        // 2. parsed top-level keys other than services
+        if let (Some(o), Some(n)) = (old.as_mapping(), new.as_mapping()) {
+            for (k, v) in o.iter() {
+                if k.as_str() != Some("services") && n.get(k.as_str().unwrap_or("")) != Some(v) {
+                    return Err(fail(format!("top-level key {k:?} would change")));
+                }
+            }
+            if n.len() > o.len() + 1 {
+                return Err(fail("unexpected new top-level keys".into()));
             }
         }
-        n
+        // 3. every service not named by the operation: same parsed value and same raw text
+        let allowed = |name: &str| touched.map_or(true, |t| t.contains(&name));
+        let old_svcs = old.get("services").and_then(Value::as_mapping);
+        let new_svcs = new.get("services").and_then(Value::as_mapping);
+        if let Some(o) = old_svcs {
+            for (k, v) in o.iter() {
+                let Some(name) = k.as_str() else { continue };
+                if allowed(name) {
+                    continue;
+                }
+                if new_svcs.and_then(|n| n.get(name)) != Some(v) {
+                    return Err(fail(format!("service '{name}' would change")));
+                }
+            }
+        }
+        if let Some(n) = new_svcs {
+            for (k, _) in n.iter() {
+                let Some(name) = k.as_str() else { continue };
+                if !allowed(name) && old_svcs.and_then(|o| o.get(name)).is_none() {
+                    return Err(fail(format!("unexpected new service '{name}'")));
+                }
+            }
+        }
+        let old_raw = before.raw_blocks();
+        let new_raw: std::collections::HashMap<_, _> = after.raw_blocks().into_iter().collect();
+        for (name, raw) in &old_raw {
+            if !allowed(name) && new_raw.get(name) != Some(raw) {
+                return Err(fail(format!("text of service '{name}' would change")));
+            }
+        }
+        Ok(())
+    }
+
+    /// Validate edited service text without applying it (used while the editor is open).
+    pub fn check_block(&self, name: &str, new_text: &str) -> Result<()> {
+        let mut c = self.clone();
+        c.edit(Some(&[name]), |d| d.replace_block(name, new_text))
+    }
+
+    /// Raw text of one service block (anchors, aliases and comments intact).
+    pub fn block_text(&self, name: &str) -> Option<String> {
+        Doc::parse(&self.text).block_text(name)
     }
 
     /// Parse compose text that does not live on disk (tests, snippets).
@@ -125,6 +214,7 @@ impl ComposeFile {
         Ok(Self {
             path: path.to_path_buf(),
             doc: Self::parse_bytes(path, bytes)?,
+            text: text.to_string(),
             hash: util::sha256_hex(bytes),
         })
     }
@@ -169,21 +259,9 @@ impl ComposeFile {
         }
     }
 
-    fn services_mut(&mut self) -> &mut Mapping {
-        if !matches!(self.doc.get("services"), Some(Value::Mapping(_))) {
-            if let Some(root) = self.doc.as_mapping_mut() {
-                root.insert(yaml::s("services"), Value::Mapping(Mapping::new()));
-            }
-        }
-        match self.doc.get_mut("services") {
-            Some(Value::Mapping(m)) => m,
-            _ => unreachable!("services mapping was just created"),
-        }
-    }
-
-    /// YAML text of the document.
-    pub fn to_yaml(&self) -> Result<String> {
-        yaml::dump(&self.doc)
+    /// The file text as it will be written.
+    pub fn text(&self) -> &str {
+        &self.text
     }
 
     /// Write the document back: backup first, atomic replace, cache invalidation.
@@ -196,8 +274,13 @@ impl ComposeFile {
         cache: &Cache,
     ) -> Result<Option<PathBuf>> {
         let backup = backups.create(&self.path, operation, context);
-        let text = self.to_yaml()?;
-        util::atomic_write(&self.path, text.as_bytes())?;
+        if backup.is_none() {
+            return Err(DdfError::invalid(
+                "Backup could not be created, so nothing was written. Fix the backup directory \
+                 (see `ddf config show`) and try again.",
+            ));
+        }
+        util::atomic_write(&self.path, self.text.as_bytes())?;
         cache.invalidate_prefix("doc:");
         crate::info!("saved {} ({operation})", self.path.display());
         Ok(backup)
@@ -205,24 +288,21 @@ impl ComposeFile {
 
     // ---------------------------------------------------------------- mutations
 
-    /// Add an empty (or given) service. Fails if the name is taken.
-    pub fn add_service(&mut self, name: &str, config: Option<Value>) -> Result<()> {
+    /// Add an empty (or given YAML text) service. Fails if the name is taken.
+    pub fn add_service(&mut self, name: &str, body: Option<&str>) -> Result<()> {
         validate_service_name(name)?;
         if self.service(name).is_some() {
             return Err(DdfError::invalid(format!("Service '{name}' already exists.")));
         }
-        let cfg = config.unwrap_or_else(|| Value::Mapping(Mapping::new()));
-        self.services_mut().insert(yaml::s(name), cfg);
-        Ok(())
+        self.edit(Some(&[name]), |d| d.add_block(name, body))
     }
 
-    /// Replace the definition of an existing service (position preserved).
-    pub fn replace_service(&mut self, name: &str, config: Value) -> Result<()> {
+    /// Replace the definition of an existing service with edited YAML text (position kept).
+    pub fn replace_service(&mut self, name: &str, text: &str) -> Result<()> {
         if self.service(name).is_none() {
             return Err(DdfError::not_found(format!("Service '{name}' not found.")));
         }
-        self.services_mut().insert(yaml::s(name), config);
-        Ok(())
+        self.edit(Some(&[name]), |d| d.replace_block(name, text))
     }
 
     /// Rename a service in place (order preserved) and update references to it.
@@ -235,13 +315,14 @@ impl ComposeFile {
         if self.service(new).is_some() {
             return Err(DdfError::invalid(format!("Service '{new}' already exists. Cannot rename.")));
         }
-        let renamed = yaml::rename_key(self.services_mut(), old, new);
-        *self.services_mut() = renamed;
-        let mut updated = 0;
-        for (_, svc) in self.services_mut().iter_mut() {
-            updated += rename_refs(svc, old, new);
-        }
-        Ok(updated)
+        let mut touched: Vec<String> = self.dependents(old);
+        touched.push(old.to_string());
+        touched.push(new.to_string());
+        let touched: Vec<&str> = touched.iter().map(String::as_str).collect();
+        self.edit(Some(&touched), |d| {
+            d.rename_key(old, new)?;
+            Ok(d.rename_refs_all(old, new))
+        })
     }
 
     /// Services that reference `name` (`depends_on`, `links`, `volumes_from`, ...).
@@ -266,49 +347,35 @@ impl ComposeFile {
             return Err(DdfError::not_found(format!("Service '{name}' not found.")));
         }
         let dependents = self.dependents(name);
-        let kept = yaml::without_key(self.services_mut(), name);
-        *self.services_mut() = kept;
+        self.edit(Some(&[name]), |d| d.remove_block(name))?;
         Ok(dependents)
     }
 
-    /// Copy `source` to a new service `new` placed right after it.
+    /// Copy `source` to a new service `new` placed right after it (text copy: aliases stay aliases).
     pub fn duplicate_service(&mut self, source: &str, new: &str) -> Result<()> {
         validate_service_name(new)?;
-        let Some(cfg) = self.service(source).cloned() else {
+        if self.service(source).is_none() {
             return Err(DdfError::not_found(format!("Service '{source}' not found.")));
-        };
+        }
         if self.service(new).is_some() {
             return Err(DdfError::invalid(format!("Service '{new}' already exists.")));
         }
-        let updated = yaml::insert_after(self.services_mut(), source, new, cfg);
-        *self.services_mut() = updated;
-        Ok(())
+        self.edit(Some(&[new]), |d| d.duplicate_block(source, new))
     }
 
     /// Set `services.<name>.build.dockerfile`, creating the service/build section when needed.
     /// `build: ./dir` shorthand is expanded to the mapping form without losing the context.
     pub fn set_dockerfile(&mut self, name: &str, dockerfile: &str) -> Result<()> {
         validate_service_name(name)?;
-        let services = self.services_mut();
-        if !matches!(services.get(name), Some(Value::Mapping(_))) {
-            services.insert(yaml::s(name), Value::Mapping(Mapping::new()));
-        }
-        let Some(Value::Mapping(svc)) = services.get_mut(name) else {
-            return Err(DdfError::invalid("service is not a mapping"));
-        };
-        let build = match svc.get("build").cloned() {
-            Some(Value::Mapping(m)) => m,
-            Some(Value::String(ctx)) => {
-                let mut m = Mapping::new();
-                m.insert(yaml::s("context"), Value::String(ctx));
-                m
+        let exists = self.service(name).is_some();
+        self.edit(Some(&[name]), |d| {
+            if exists {
+                d.set_dockerfile(name, dockerfile)
+            } else {
+                let body = format!("build:\n  dockerfile: {}", crate::yamltext::scalar(dockerfile));
+                d.add_block(name, Some(&body))
             }
-            _ => Mapping::new(),
-        };
-        let mut build = build;
-        build.insert(yaml::s("dockerfile"), yaml::s(dockerfile));
-        svc.insert(yaml::s("build"), Value::Mapping(build));
-        Ok(())
+        })
     }
 }
 
@@ -418,13 +485,25 @@ mod tests {
         }
     }
 
+    const ANCHORED: &str = "x-logging-gelf: &logging-gelf\n  driver: gelf\n  options:\n    gelf-address: udp://222.222.222.5:12201\n    tag: '{{.Name}}'\n\nservices:\n  web:\n    image: nginx\n    logging: *logging-gelf\n    depends_on:\n      - api\n  api:\n    build: ./api\n    logging: *logging-gelf\n  worker:\n    image: w\n    logging: *logging-gelf\n";
+
+    fn anchored() -> ComposeFile {
+        ComposeFile::from_text(Path::new("compose.yml"), ANCHORED).unwrap()
+    }
+
+    fn assert_anchors(t: &str) {
+        assert!(t.contains("x-logging-gelf: &logging-gelf\n  driver: gelf\n"), "{t}");
+        assert!(t.contains("tag: '{{.Name}}'"), "{t}");
+        assert!(t.contains("logging: *logging-gelf"), "{t}");
+    }
+
     #[test]
     fn rename_updates_references_and_keeps_position() {
         let mut c = load();
         let n = c.rename_service("api", "backend").unwrap();
         assert_eq!(n, 4, "depends_on list + links + depends_on map + network_mode");
         assert_eq!(c.service_names(), ["web", "backend", "worker"]);
-        let text = c.to_yaml().unwrap();
+        let text = c.text();
         assert!(!text.contains("service:api"), "{text}");
         assert!(c.rename_service("nope", "x").is_err());
         assert!(c.rename_service("web", "worker").is_err());
@@ -442,7 +521,7 @@ mod tests {
     }
 
     #[test]
-    fn duplicate_is_deep_and_placed_after_source() {
+    fn duplicate_is_placed_after_source() {
         let mut c = load();
         c.duplicate_service("web", "web2").unwrap();
         assert_eq!(c.service_names(), ["web", "web2", "api", "worker"]);
@@ -471,6 +550,48 @@ mod tests {
     }
 
     #[test]
+    fn every_mutation_preserves_anchors_and_aliases() {
+        let mut c = anchored();
+        c.rename_service("worker", "job").unwrap();
+        assert_anchors(c.text());
+        c.duplicate_service("web", "web2").unwrap();
+        assert_anchors(c.text());
+        assert_eq!(c.text().matches("logging: *logging-gelf").count(), 4);
+        c.set_dockerfile("api", "Dockerfile.dev").unwrap();
+        assert_anchors(c.text());
+        c.replace_service("job", "image: j\nlogging: *logging-gelf\n").unwrap();
+        assert_anchors(c.text());
+        c.add_service("new", Some("image: n\nlogging: *logging-gelf")).unwrap();
+        assert_anchors(c.text());
+        c.remove_service("web2").unwrap();
+        assert_anchors(c.text());
+        // untouched service is byte-identical
+        assert!(c.text().contains("  api:\n    build:\n      context: ./api\n      dockerfile: Dockerfile.dev\n    logging: *logging-gelf\n"));
+        // the parsed view still resolves the alias for reading
+        let log = yaml::get(c.service("new").unwrap(), "logging").unwrap();
+        assert_eq!(yaml::get(log, "driver").and_then(Value::as_str), Some("gelf"));
+    }
+
+    #[test]
+    fn unrelated_edit_leaves_file_byte_identical_elsewhere() {
+        let mut c = anchored();
+        c.remove_service("worker").unwrap();
+        assert_eq!(c.text(), ANCHORED.replace("  worker:\n    image: w\n    logging: *logging-gelf\n", ""));
+    }
+
+    #[test]
+    fn invalid_edit_is_rejected_and_state_unchanged() {
+        let mut c = anchored();
+        let before = c.text().to_string();
+        assert!(c.replace_service("web", "image: [unclosed\n").is_err());
+        assert!(c.replace_service("web", "image: a\n bad: indent: x\n").is_err());
+        assert_eq!(c.text(), before);
+        assert!(c.check_block("web", "image: ok").is_ok());
+        assert!(c.check_block("web", "image: [x").is_err());
+        assert_eq!(c.text(), before);
+    }
+
+    #[test]
     fn load_validates_like_the_original() {
         let dir = TempDir::new();
         let missing = ComposeFile::load_fresh(&dir.path().join("x.yml")).unwrap_err().to_string();
@@ -491,7 +612,7 @@ mod tests {
         let a = ComposeFile::load(&f, &cache).unwrap(); // miss -> store
         let b = ComposeFile::load(&f, &cache).unwrap(); // hit
         assert_eq!(a.service_names(), b.service_names());
-        assert_eq!(a.to_yaml().unwrap(), b.to_yaml().unwrap(), "cache must preserve order and content");
+        assert_eq!(a.text(), b.text(), "cache must preserve the original text");
         fs::write(&f, "services:\n  only: {}\n").unwrap();
         let c = ComposeFile::load(&f, &cache).unwrap();
         assert_eq!(c.service_names(), ["only"], "content hash must invalidate stale entries");
@@ -509,5 +630,103 @@ mod tests {
         assert_eq!(fs::read_to_string(&bk).unwrap(), SAMPLE);
         let reloaded = ComposeFile::load_fresh(&f).unwrap();
         assert_eq!(reloaded.service_names(), ["web", "api"]);
+    }
+
+    const SHAPES: [&str; 8] = [
+        // 4-space indent, anchors, merge, comments
+        "# c\nx-a: &a\n    k: v\nservices:\n    t:\n        image: x\n        env: *a\n    o:\n        <<: *a\n        image: y # c\n",
+        // block scalars containing key-looking lines and `services:` text
+        "services:\n  o:\n    image: x\n    command: |\n      services:\n        t:\n      echo hi\n    labels:\n      a: >-\n        t:\n          folded\n  t:\n    image: i\n",
+        // quoted keys, flow collections, multi-line flow
+        "services:\n  \"o\":\n    environment: {A: 1, B: [x, y]}\n    ports: [\n      \"1:1\",\n      \"2:2\"\n    ]\n  t:\n    image: 'it''s'\n",
+        // service anchors and merges between services
+        "services:\n  base: &base\n    image: b\n    restart: always\n  t:\n    <<: *base\n    build: ./x\n  o:\n    <<: [*base]\n",
+        // CRLF, trailing spaces, blank lines, odd comments
+        "services:\r\n\r\n  # lead\r\n  t:   \r\n    image: i\r\n      # odd comment\r\n\r\n  o:\r\n    image: j\r\n\r\nvolumes:\r\n  v: {}\r\n",
+        // unicode, tab before comment, numeric/bool-looking names
+        "services:\n  o:\n    image: \"héllo 🚀\" # tab\n  t:\n    image: i\n  \"123\":\n    image: n\n  'yes':\n    image: b\n",
+        // anchors inside nested values, sequences of maps
+        "services:\n  o:\n    healthcheck: &hc\n      test: [CMD, true]\n    deploy:\n      resources:\n        limits: {cpus: '1'}\n  t:\n    healthcheck: *hc\n    volumes:\n      - type: bind\n        source: ./a\n        target: /a\n",
+        // document start marker, top-level after services, string containing `: `
+        "---\nversion: '3'\nservices:\n  o:\n    image: x\n    command: [\"sh\", \"-c\", \"echo a: b\"]\n  t:\n    image: i\nnetworks:\n  n: {}\n",
+    ];
+
+    type Op = fn(&mut Doc, &str) -> Result<()>;
+
+    /// Apply every operation at text level and require all other text to be byte-identical.
+    /// With `DDF_DUMP_DIR` set the results are written out for manual inspection.
+    /// can cross-check them.
+    fn ops_leave_rest_identical(idx: usize, src: &str, target: &str) {
+        let others = |t: &str| -> String {
+            let d = Doc::parse(t);
+            let mut v: Vec<String> = d
+                .raw_blocks()
+                .into_iter()
+                .filter(|(n, _)| n != target && n != "copy1")
+                .map(|(_, r)| r)
+                .collect();
+            v.push(d.outside_services());
+            v.join("\n--\n")
+        };
+        let base = others(src);
+        let ops: [(&str, Op); 4] = [
+            ("setdf", |d, t| d.set_dockerfile(t, "Df.dev")),
+            ("dup", |d, t| d.duplicate_block(t, "copy1")),
+            ("replace", |d, t| d.replace_block(t, "image: z")),
+            ("remove", |d, t| d.remove_block(t)),
+        ];
+        for (name, op) in ops {
+            let mut d = Doc::parse(src);
+            op(&mut d, target).unwrap_or_else(|e| panic!("{name} failed on shape {idx}: {e}"));
+            assert_eq!(others(&d.text()), base, "{name} on shape {idx}\n{}", d.text());
+            if let Ok(dir) = std::env::var("DDF_DUMP_DIR") {
+                fs::write(format!("{dir}/{idx}.orig.yml"), src).unwrap();
+                fs::write(format!("{dir}/{idx}.{name}.yml"), d.text()).unwrap();
+            }
+        }
+    }
+
+    #[test]
+    fn unusual_yaml_shapes_never_disturb_other_services() {
+        for (i, src) in SHAPES.iter().enumerate() {
+            ops_leave_rest_identical(i, src, "t");
+        }
+    }
+
+    #[test]
+    fn thousands_of_services_only_the_target_changes() {
+        let mut src = String::from("x-l: &l\n  driver: gelf\nservices:\n");
+        for i in 0..3000 {
+            src.push_str(&format!(
+                "  s{i}:\n    image: i{i}\n    logging: *l\n    depends_on: [s{}]\n",
+                (i + 1) % 3000
+            ));
+        }
+        let mut c = ComposeFile::from_text(Path::new("c.yml"), &src).unwrap();
+        c.rename_service("s1500", "renamed").unwrap();
+        let want =
+            src.replace("  s1500:\n", "  renamed:\n").replace("depends_on: [s1500]", "depends_on: [renamed]");
+        assert_eq!(c.text(), want, "only the key and its references may differ");
+        c.set_dockerfile("s7", "D").unwrap();
+        assert_eq!(c.text().matches("logging: *l").count(), 3000);
+        assert_eq!(c.text().matches("x-l: &l").count(), 1);
+    }
+
+    #[test]
+    fn guard_blocks_an_edit_that_would_alter_other_services() {
+        let src = "x: &a\n  k: v\nservices:\n  t:\n    image: i\n  o:\n    image: j\n";
+        let before = Doc::parse(src);
+        let old = yaml::parse(src).unwrap();
+        // simulate a buggy edit that rewrites service `o`
+        let mut bad = before.clone();
+        bad.replace_block("o", "image: HACKED").unwrap();
+        let new = yaml::parse(&bad.text()).unwrap();
+        let e = ComposeFile::verify(&old, &new, &before, &bad, Some(&["t"])).unwrap_err().to_string();
+        assert!(e.contains("Safety check failed"), "{e}");
+        // an edit that expands the anchor outside services
+        let mut bad = Doc::parse(&src.replace("x: &a", "x:"));
+        bad.add_block("n", None).unwrap();
+        let new = yaml::parse(&bad.text()).unwrap();
+        assert!(ComposeFile::verify(&old, &new, &before, &bad, Some(&["n"])).is_err());
     }
 }

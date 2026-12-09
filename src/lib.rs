@@ -33,6 +33,7 @@ pub mod server;
 pub mod ui;
 pub mod util;
 pub mod yaml;
+pub mod yamltext;
 
 #[doc(hidden)]
 pub mod testutil;
