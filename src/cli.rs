@@ -114,6 +114,21 @@ pub struct Cli {
     /// Remove the service.
     #[arg(long)]
     pub remove_service: bool,
+    /// Open an interactive shell in the service's container (fish, zsh, bash, sh).
+    #[arg(short = 'x', long)]
+    pub exec: bool,
+    /// Extra shells for -x, tried first (repeat or comma-separate).
+    #[arg(short = 's', long, value_delimiter = ',', action = ArgAction::Append, value_name = "SHELL")]
+    pub shell: Vec<String>,
+    /// User to run the shell as inside the container (-x).
+    #[arg(short = 'u', long)]
+    pub user: Option<String>,
+    /// Compose command, e.g. `docker compose` or `docker-compose` (default: detected).
+    #[arg(short = 'b', long, value_name = "CMD")]
+    pub composer_bin: Option<String>,
+    /// Show running/stopped status next to service names (-L).
+    #[arg(long)]
+    pub status: bool,
     /// Include services without ports in listings.
     #[arg(short = 'a', long)]
     pub all: bool,
@@ -218,6 +233,11 @@ impl From<Cli> for Options {
             entrypoint: c.entrypoint,
             edit_entrypoint: c.edit_entrypoint,
             remove_service: c.remove_service,
+            exec: c.exec,
+            shell: c.shell,
+            user: c.user,
+            composer_bin: c.composer_bin,
+            status: c.status,
             all: c.all,
             line_numbers: !c.no_line_numbers,
             hostname: c.hostname,

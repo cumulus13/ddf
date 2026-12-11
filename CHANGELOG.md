@@ -1,5 +1,14 @@
 # Changelog
 
+## 1.0.9 — 2026-12-12
+
+### Added
+- Logic of the `dss` script: `-x/--exec` opens a shell in a service's container with fallback
+  `fish → zsh → bash → sh`; `-s` extra shells, `-u` user, `-b` compose command (auto-detects
+  `docker compose` / `docker-compose`); `-L --status` shows running/stopped (single `compose ps`).
+- `[docker]` settings are now exported to Docker child processes; new `[docker-compose] bin`, `[shell] names|user`.
+- "Did you mean" suggestions when a service name is not found.
+
 ## 1.0.8 — 2026-12-09
 
 ### Added
@@ -9,6 +18,9 @@
   difference aborts with "Safety check failed" and the file is left untouched.
 - A failed backup now aborts the write (previously it only printed a warning and wrote anyway).
 - Tests: 8 unusual YAML shapes x 4 operations, and a 3000-service file.
+
+## 1.0.8 — 2026-12-09
+
 ### Fixed
 - **Critical:** editing a compose file no longer expands YAML anchors, aliases or merge keys, and no
   longer drops comments or formatting. All mutations are format-preserving text edits of the touched

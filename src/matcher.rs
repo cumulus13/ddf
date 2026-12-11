@@ -89,6 +89,50 @@ fn glob_chars(p: &[char], t: &[char]) -> bool {
     pi == p.len()
 }
 
+/// Edit distance between two strings (case-insensitive).
+fn distance(a: &str, b: &str) -> usize {
+    let a: Vec<char> = a.to_lowercase().chars().collect();
+    let b: Vec<char> = b.to_lowercase().chars().collect();
+    let mut prev: Vec<usize> = (0..=b.len()).collect();
+    let mut prev2: Vec<usize> = prev.clone();
+    for (i, ca) in a.iter().enumerate() {
+        let mut cur = vec![i + 1];
+        for (j, cb) in b.iter().enumerate() {
+            let mut d = (prev[j] + usize::from(ca != cb)).min(prev[j + 1] + 1).min(cur[j] + 1);
+            if i > 0 && j > 0 && *ca == b[j - 1] && a[i - 1] == *cb {
+                d = d.min(prev2[j - 1] + 1); // transposition
+            }
+            cur.push(d);
+        }
+        prev2 = prev;
+        prev = cur;
+    }
+    prev[b.len()]
+}
+
+/// "Did you mean" candidates: names close to `pattern` (typos, shared prefix), best first.
+pub fn suggest(names: &[String], pattern: &str, max: usize) -> Vec<String> {
+    let p: String = pattern.chars().filter(|c| !matches!(c, '*' | '?' | '[' | ']')).collect();
+    if p.is_empty() {
+        return Vec::new();
+    }
+    let limit = (p.chars().count() / 3).max(2);
+    let mut scored: Vec<(usize, &String)> = names
+        .iter()
+        .filter_map(|n| {
+            let mut d = distance(&p, n);
+            if n.to_lowercase().starts_with(&p.to_lowercase())
+                || p.to_lowercase().starts_with(&n.to_lowercase())
+            {
+                d = d.min(1);
+            }
+            (d <= limit).then_some((d, n))
+        })
+        .collect();
+    scored.sort_by(|x, y| x.0.cmp(&y.0).then_with(|| x.1.cmp(y.1)));
+    scored.into_iter().take(max).map(|(_, n)| n.clone()).collect()
+}
+
 /// Does `name` match `pattern` (glob **or** substring)?
 pub fn matches_service(name: &str, pattern: &str) -> bool {
     glob_match(pattern, name) || name.contains(pattern)
@@ -154,5 +198,16 @@ mod tests {
         // invalid regex falls back to glob / substring
         assert_eq!(filter_names(&names, &["(".into()]), Vec::<String>::new());
         assert_eq!(filter_names(&names, &["[a".into()]), Vec::<String>::new());
+    }
+
+    #[test]
+    fn suggestions_rank_close_names() {
+        let n: Vec<String> =
+            ["web", "webapp", "worker", "database", "db"].iter().map(|s| (*s).into()).collect();
+        assert_eq!(suggest(&n, "wbe", 3)[0], "web");
+        assert_eq!(suggest(&n, "databse", 3)[0], "database");
+        assert!(suggest(&n, "zzzzzz", 3).is_empty());
+        assert!(suggest(&n, "*", 3).is_empty());
+        assert!(suggest(&n, "webap", 3).contains(&"webapp".to_string()));
     }
 }

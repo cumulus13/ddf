@@ -30,6 +30,11 @@ substring matches. If several services match, you get a numbered list to choose 
 | `--set-dockerfile PATH` | `-sd` | point `build.dockerfile` at PATH (expands `build: ./dir`) |
 | `--entrypoint` / `--edit-entrypoint` | `-en` / `-ed` | show / edit the ENTRYPOINT script |
 | `--read-file F` / `--edit-file F` | `-rf` / `-ef` | show / edit a file COPY'd into the image |
+| `-x, --exec` | | **from `dss`:** open an interactive shell in the service's container (`fish`, `zsh`, `bash`, `sh` in turn) |
+| `-s, --shell SH` | | extra shell(s) for `-x`, tried first (repeat or comma-separate) |
+| `-u, --user U` | | user inside the container for `-x` |
+| `-b, --composer-bin CMD` | | compose command (`docker compose`, `docker-compose`); default: detected |
+| `--status` | | with `-L`: 🟢 running / 🔴 stopped per service (one `compose ps` call) |
 | `-E, --edit-service` | | edit the service definition |
 | `-n, --new` | | create a service named SERVICE |
 | `--duplicate-service NEW` | `-dd` | duplicate |
@@ -52,6 +57,20 @@ substring matches. If several services match, you get a numbered list to choose 
 Flags can be combined; actions run in a fixed order (devices, volumes, VOLUMES, hostnames, port checks, find,
 ports, detail, set-dockerfile, read, edit, service ops, backups). `--set-dockerfile X -e` therefore edits the
 *new* Dockerfile.
+
+## Shell into a container (`-x`)
+
+```console
+$ ddf web -x            # fish → zsh → bash → sh, first one that exists
+$ ddf db -x -u postgres -s ash
+$ ddf -L --status       # 🟢/🔴 for every service
+```
+
+Logic taken from the `dss` script, with three fixes: the next shell is tried only when the shell is *missing*
+(exit 126/127) - a normal `exit 3` ends the session instead of opening another shell; `-s` shells are tried
+first; status is one `compose ps` call, not one process per service. `docker compose` (v2) is detected
+automatically with `docker-compose` as fallback. The `[docker]` settings of `ddf.ini` are exported to Docker.
+A mistyped name suggests close matches (`Did you mean: db?`).
 
 ## Config commands
 

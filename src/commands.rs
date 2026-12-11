@@ -13,6 +13,7 @@ use crate::cache::Cache;
 use crate::compose::{self, ComposeFile};
 use crate::config::{self, Config};
 use crate::dockerfile;
+use crate::dockerx::{self, ComposeCmd};
 use crate::editor::{EditOptions, Editor};
 use crate::error::{DdfError, Result};
 use crate::matcher;
@@ -136,6 +137,7 @@ impl App {
             Action::FindPort(p) => self.find_port(p)?,
             Action::ListPorts => self.list_ports()?,
             Action::ListServices => self.list_services()?,
+            Action::Exec => return self.exec_shell(),
             Action::Detail => self.detail()?,
             Action::ReadDockerfile => self.read_dockerfile()?,
             Action::ReadEntrypoint => self.read_entrypoint()?,
@@ -197,15 +199,45 @@ impl App {
 
     // ------------------------------------------------------------ read-only
 
+    fn docker_env(&self) -> Vec<(String, String)> {
+        self.cfg.docker.env()
+    }
+
+    fn compose_cmd(&self) -> ComposeCmd {
+        let spec = self.opts.composer_bin.as_deref().or(self.cfg.compose_bin.as_deref());
+        ComposeCmd::resolve(spec, &self.docker_env())
+    }
+
     fn list_services(&self) -> Result<()> {
         let c = self.read()?;
         let names = self.scoped(&c);
+        let running = if self.opts.status {
+            dockerx::running_services(&self.compose_cmd(), &self.compose_path, &self.docker_env())
+        } else {
+            None
+        };
+        let state = |n: &str| match &running {
+            Some(set) if set.contains(n) => "running",
+            Some(_) => "stopped",
+            None => "unknown",
+        };
         if self.opts.json {
-            print_json(&serde_json::Value::from(names));
+            if self.opts.status {
+                let rows: Vec<serde_json::Value> = names
+                    .iter()
+                    .map(|n| serde_json::json!({"name": n.clone(), "status": state(n)}))
+                    .collect();
+                print_json(&serde_json::Value::from(rows));
+            } else {
+                print_json(&serde_json::Value::from(names));
+            }
             return Ok(());
         }
         if names.is_empty() {
             say!("⚠️ [yellow]No services found.[/]");
+        }
+        if self.opts.status && running.is_none() {
+            say!("⚠️ [yellow]Could not query Docker for status (is Docker running? see -b / [docker-compose] bin).[/]");
         }
         let p = self.project()?;
         for (i, n) in names.iter().enumerate() {
@@ -213,9 +245,34 @@ impl App {
                 Some(o) if p.is_included(n) => format!(" [dim]({})[/]", esc(&self.rel(&o.file))),
                 _ => String::new(),
             };
-            say!("[bold #AAAAFF]{:>3}.[/] [bold #FFAA00]{}[/]{from}", i + 1, esc(n));
+            let icon = if self.opts.status {
+                match state(n) {
+                    "running" => "🟢 ",
+                    "stopped" => "🔴 ",
+                    _ => "⚪ ",
+                }
+            } else {
+                ""
+            };
+            say!("[bold #AAAAFF]{:>3}.[/] {icon}[bold #FFAA00]{}[/]{from}", i + 1, esc(n));
         }
         Ok(())
+    }
+
+    /// `-x`: open an interactive shell in the container of one service.
+    fn exec_shell(&self) -> Result<i32> {
+        let c = self.read()?;
+        let name = self.pick(&c, "opening a shell")?;
+        let shells = dockerx::shell_order(&self.opts.shell, &self.cfg.shells);
+        let user = self.opts.user.as_deref().or(self.cfg.shell_user.as_deref());
+        let cmd = self.compose_cmd();
+        say!(
+            "🐳 [bold cyan]Connecting to[/] [bold #FFAA00]{}[/] [dim]({} -f {})[/]",
+            esc(&name),
+            esc(&cmd.display()),
+            esc(&self.rel(&self.compose_path))
+        );
+        dockerx::exec_shell(&cmd, &self.compose_path, &name, user, &shells, &self.docker_env())
     }
 
     fn scan(&self) -> Result<i32> {

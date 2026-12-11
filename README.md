@@ -20,6 +20,7 @@ cache and a tested core. See [docs/migration.md](docs/migration.md) for what cha
 |---|---|
 | 🚨 **Port conflict scan** | Understands `IP:host:container/proto`, ranges, `[::1]`, long syntax. Exit code **2** when conflicts exist (CI friendly). |
 | 🔎 **Inspect** | `-d` details with syntax highlighting, `-P` ports, `-vol`, `-V`, `-D`, `-hn`, `-F` filters, `--json`. |
+| 🐚 **Container shell** | `ddf web -x` opens fish/zsh/bash/sh in the container (`-u`, `-s`); `-L --status` shows 🟢/🔴. Logic of the `dss` script. |
 | 🧩 **Multi-file projects** | `include:` (nested), `extends:`, `.env` and `${VAR:-default}` are resolved; edits go to the file that defines the service. |
 | 📝 **Edit safely** | `-E` service YAML in your editor with validation + re-open on error; **anchors, aliases, `<<` merges, comments and formatting are preserved byte-for-byte**; Dockerfile, entrypoint, any COPY'd file. |
 | 🛟 **Backups** | Timestamped backup before *every* write, retention, `--backups`, `--restore`. |

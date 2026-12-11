@@ -14,7 +14,10 @@ pub fn matches(compose: &ComposeFile, pattern: &str) -> Vec<String> {
 pub fn matches_or_err(compose: &ComposeFile, pattern: &str) -> Result<Vec<String>> {
     let m = matches(compose, pattern);
     if m.is_empty() {
-        Err(DdfError::not_found(format!("Service pattern '{pattern}' not found.")))
+        let hint = matcher::suggest(&compose.service_names(), pattern, 3);
+        let did =
+            if hint.is_empty() { String::new() } else { format!(" Did you mean: {}?", hint.join(", ")) };
+        Err(DdfError::not_found(format!("Service pattern '{pattern}' not found.{did}")))
     } else {
         Ok(m)
     }

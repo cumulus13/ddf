@@ -325,6 +325,12 @@ pub struct Config {
     pub compose_file: Option<PathBuf>,
     /// `[docker-compose] root_path`.
     pub root_path: Option<PathBuf>,
+    /// `[docker-compose] bin` (e.g. `docker compose`); detected when empty.
+    pub compose_bin: Option<String>,
+    /// `[shell] names`: shells tried by `-x` before the defaults.
+    pub shells: Vec<String>,
+    /// `[shell] user`: default `-u` for `-x`.
+    pub shell_user: Option<String>,
     /// `[editor] names`.
     pub editors: Vec<String>,
     /// `[docker]`.
@@ -363,6 +369,9 @@ impl Config {
         let mut c = Self {
             compose_file: ini.get_nonempty("docker-compose", "file").map(util::expand_tilde),
             root_path: ini.get_nonempty("docker-compose", "root_path").map(util::expand_tilde),
+            compose_bin: ini.get_nonempty("docker-compose", "bin").map(str::to_string),
+            shells: ini.get_list("shell", "names"),
+            shell_user: ini.get_nonempty("shell", "user").map(str::to_string),
             editors: ini.get_list("editor", "names"),
             ..Self::default()
         };

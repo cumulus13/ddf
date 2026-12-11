@@ -53,6 +53,16 @@ pub struct Options {
     pub rename_service: Option<String>,
     /// `-cd/--copy-dockerfile`.
     pub copy_dockerfile: bool,
+    /// `-x/--exec`: open a shell in the service's container.
+    pub exec: bool,
+    /// `-s/--shell`: extra shells for `-x` (tried first).
+    pub shell: Vec<String>,
+    /// `-u/--user`: user for `-x`.
+    pub user: Option<String>,
+    /// `-b/--composer-bin`: compose command (`docker compose`, `docker-compose`).
+    pub composer_bin: Option<String>,
+    /// `--status`: show running/stopped next to service names (`-L`).
+    pub status: bool,
     /// `-cdt/--copy-dockerfile-to`.
     pub copy_dockerfile_to: Option<String>,
     /// `-en/--entrypoint`.
@@ -133,6 +143,11 @@ impl Default for Options {
             rename_service: None,
             copy_dockerfile: false,
             copy_dockerfile_to: None,
+            exec: false,
+            shell: Vec::new(),
+            user: None,
+            composer_bin: None,
+            status: false,
             entrypoint: false,
             edit_entrypoint: false,
             remove_service: false,
@@ -269,6 +284,8 @@ pub enum Action {
     ReadFile(String),
     /// `-L`
     ListServices,
+    /// `-x`
+    Exec,
     /// `-E`
     EditService,
     /// `-n`
@@ -314,6 +331,7 @@ impl Action {
             Self::RenameService(_) => "renaming a service",
             Self::DuplicateService(_) => "duplicating a service",
             Self::RemoveService => "removing a service",
+            Self::Exec => "opening a shell",
             _ => "this operation",
         }
     }
@@ -337,6 +355,7 @@ impl Action {
                 | Self::RenameService(_)
                 | Self::DuplicateService(_)
                 | Self::RemoveService
+                | Self::Exec
         )
     }
 }
@@ -451,6 +470,9 @@ impl Options {
         }
         if self.remove_service {
             a.push(Action::RemoveService);
+        }
+        if self.exec {
+            a.push(Action::Exec);
         }
         if self.backups {
             a.push(Action::Backups);

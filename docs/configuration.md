@@ -59,6 +59,11 @@ names = nvim, nano
 [docker-compose]
 file = ~/projects/docker-compose.yml   ; default compose file
 root_path = ~/projects                 ; base for relative build contexts
+bin =                                  ; compose command, e.g. docker compose (empty = detect)
+
+[shell]                                ; for -x
+names =                                ; shells tried before fish, zsh, bash, sh
+user =                                 ; default container user
 
 [editor]
 names = code, nvim, nano               ; tried in order

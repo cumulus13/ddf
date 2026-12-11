@@ -19,6 +19,7 @@ pub mod compose;
 pub mod confcmd;
 pub mod config;
 pub mod dockerfile;
+pub mod dockerx;
 pub mod editor;
 pub mod error;
 pub mod logging;
