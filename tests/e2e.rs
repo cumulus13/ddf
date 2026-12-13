@@ -492,3 +492,107 @@ mod docker {
         assert!(c[0].ends_with("ps --services --status running"), "{c:?}");
     }
 }
+
+mod logs {
+    use super::*;
+
+    const SAMPLE: &str = "\
+web-1  | 2026-12-13 05:06:01 INFO starting server
+web-1  | Installing error-ex@1.3.2
+web-1  | 10.0.0.1 - - [13/Dec/2026:05:06:01 +0700] \"GET /error.log HTTP/1.1\" 200 12
+db-1   | 2026-12-13 05:06:02 ERROR connection lost
+db-1   |   at pool.connect(pool.js:12)
+web-1  | {\"level\":\"warn\",\"msg\":\"slow query\"}
+";
+
+    #[test]
+    fn logs_file_is_classified_and_summarised() {
+        let p = Project::new(COMPOSE);
+        let f = p.dir.write("sample.log", SAMPLE);
+        let code = p
+            .app(|o| {
+                o.logs_file = Some(f.display().to_string());
+            })
+            .run()
+            .unwrap();
+        assert_eq!(code, 0);
+    }
+
+    #[test]
+    fn unknown_level_is_rejected_before_anything_runs() {
+        let p = Project::new(COMPOSE);
+        let f = p.dir.write("sample.log", SAMPLE);
+        let e = p
+            .app(|o| {
+                o.logs_file = Some(f.display().to_string());
+                o.level = Some("loud".into());
+            })
+            .run()
+            .unwrap_err()
+            .to_string();
+        assert!(e.contains("Unknown level"), "{e}");
+    }
+
+    #[test]
+    fn missing_log_file_is_a_clear_error() {
+        let p = Project::new(COMPOSE);
+        let e = p
+            .app(|o| o.logs_file = Some(p.dir.path().join("nope.log").display().to_string()))
+            .run()
+            .unwrap_err()
+            .to_string();
+        assert!(e.contains("opening"), "{e}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn docker_logs_get_the_right_arguments() {
+        use std::os::unix::fs::PermissionsExt;
+        let p = Project::new(COMPOSE);
+        let log = p.dir.path().join("calls.log");
+        let script = p.dir.path().join("fake-compose");
+        std::fs::write(
+            &script,
+            format!("#!/bin/sh\necho \"$@\" >> '{}'\ncat <<'EOF'\n{SAMPLE}EOF\n", log.display()),
+        )
+        .unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let bin = script.display().to_string();
+        let code = p
+            .app(|o| {
+                o.logs = true;
+                o.service = Some("db".into());
+                o.tail = Some("20".into());
+                o.since = Some("10m".into());
+                o.composer_bin = Some(bin.clone());
+            })
+            .run()
+            .unwrap();
+        assert_eq!(code, 0);
+        let calls = std::fs::read_to_string(&log).unwrap();
+        assert!(calls.contains("logs --no-color --tail 20 --since 10m db"), "{calls}");
+        // all services: no service arguments, default tail
+        let log2 = std::fs::read_to_string(&log).unwrap().lines().count();
+        p.app(|o| {
+            o.logs = true;
+            o.composer_bin = Some(bin.clone());
+        })
+        .run()
+        .unwrap();
+        let calls = std::fs::read_to_string(&log).unwrap();
+        assert_eq!(calls.lines().count(), log2 + 1);
+        assert!(calls.lines().last().unwrap().ends_with("logs --no-color --tail 100"), "{calls}");
+        // unknown service never reaches docker
+        let e = p
+            .app(|o| {
+                o.logs = true;
+                o.service = Some("dbb".into());
+                o.composer_bin = Some(bin);
+            })
+            .run()
+            .unwrap_err()
+            .to_string();
+        assert!(e.contains("Did you mean: db"), "{e}");
+        assert_eq!(std::fs::read_to_string(&log).unwrap().lines().count(), log2 + 1);
+    }
+}

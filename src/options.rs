@@ -53,6 +53,20 @@ pub struct Options {
     pub rename_service: Option<String>,
     /// `-cd/--copy-dockerfile`.
     pub copy_dockerfile: bool,
+    /// `-g/--logs`: smart, colored container logs.
+    pub logs: bool,
+    /// `-t/--tail`: lines per container (`all` allowed).
+    pub tail: Option<String>,
+    /// `-w/--follow`.
+    pub follow: bool,
+    /// `--since`.
+    pub since: Option<String>,
+    /// `--level`: minimum severity.
+    pub level: Option<String>,
+    /// `--grep`: keep matching lines.
+    pub grep: Option<String>,
+    /// `--logs-file`: read a log file (or `-` for stdin) instead of Docker.
+    pub logs_file: Option<String>,
     /// `-x/--exec`: open a shell in the service's container.
     pub exec: bool,
     /// `-s/--shell`: extra shells for `-x` (tried first).
@@ -143,6 +157,13 @@ impl Default for Options {
             rename_service: None,
             copy_dockerfile: false,
             copy_dockerfile_to: None,
+            logs: false,
+            tail: None,
+            follow: false,
+            since: None,
+            level: None,
+            grep: None,
+            logs_file: None,
             exec: false,
             shell: Vec::new(),
             user: None,
@@ -286,6 +307,8 @@ pub enum Action {
     ListServices,
     /// `-x`
     Exec,
+    /// `-g`
+    Logs,
     /// `-E`
     EditService,
     /// `-n`
@@ -332,6 +355,7 @@ impl Action {
             Self::DuplicateService(_) => "duplicating a service",
             Self::RemoveService => "removing a service",
             Self::Exec => "opening a shell",
+            Self::Logs => "reading logs",
             _ => "this operation",
         }
     }
@@ -473,6 +497,9 @@ impl Options {
         }
         if self.exec {
             a.push(Action::Exec);
+        }
+        if self.logs || self.logs_file.is_some() {
+            a.push(Action::Logs);
         }
         if self.backups {
             a.push(Action::Backups);

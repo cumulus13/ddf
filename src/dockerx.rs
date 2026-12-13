@@ -145,6 +145,87 @@ pub fn running_services(cmd: &ComposeCmd, file: &Path, env: &[(String, String)])
     None
 }
 
+/// One line from a streamed process.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Line {
+    /// Standard output.
+    Out(String),
+    /// Standard error.
+    Err(String),
+}
+
+/// Arguments after the compose prefix for `logs`.
+pub fn logs_args(tail: Option<&str>, follow: bool, since: Option<&str>, services: &[String]) -> Vec<String> {
+    let mut a = vec!["logs".to_string(), "--no-color".to_string()];
+    if let Some(t) = tail {
+        a.push("--tail".into());
+        a.push(t.into());
+    }
+    if follow {
+        a.push("-f".into());
+    }
+    if let Some(s) = since {
+        a.push("--since".into());
+        a.push(s.into());
+    }
+    a.extend(services.iter().cloned());
+    a
+}
+
+fn pump<R: Read + Send + 'static>(r: R, tx: std::sync::mpsc::Sender<Line>, is_err: bool) {
+    thread::spawn(move || {
+        let mut r = std::io::BufReader::new(r);
+        let mut buf = Vec::new();
+        while {
+            buf.clear();
+            std::io::BufRead::read_until(&mut r, b'\n', &mut buf).is_ok_and(|n| n > 0)
+        } {
+            let text = String::from_utf8_lossy(&buf).trim_end_matches(['\n', '\r']).to_string();
+            let line = if is_err { Line::Err(text) } else { Line::Out(text) };
+            if tx.send(line).is_err() {
+                break;
+            }
+        }
+    });
+}
+
+/// Run `compose logs ...` and hand every line to `on_line` as it arrives. `on_line` returns
+/// `false` to stop early (closed pipe); the child is then killed. Returns the exit code.
+pub fn stream_logs(
+    cmd: &ComposeCmd,
+    file: &Path,
+    args: &[String],
+    env: &[(String, String)],
+    mut on_line: impl FnMut(Line) -> bool,
+) -> Result<i32> {
+    let mut c = cmd.command(file, env);
+    c.args(args).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    let mut child = c.spawn().map_err(|e| {
+        DdfError::invalid(format!(
+            "Could not run `{}`: {e}. Is Docker installed? (set [docker-compose] bin or use -b)",
+            cmd.display()
+        ))
+    })?;
+    let (tx, rx) = std::sync::mpsc::channel();
+    if let Some(o) = child.stdout.take() {
+        pump(o, tx.clone(), false);
+    }
+    if let Some(e) = child.stderr.take() {
+        pump(e, tx.clone(), true);
+    }
+    drop(tx);
+    let mut stopped = false;
+    for line in rx {
+        if !on_line(line) {
+            stopped = true;
+            let _ = child.kill();
+            break;
+        }
+    }
+    let status = child.wait().map_err(|e| DdfError::io("waiting for docker", e))?;
+    Ok(if stopped { 0 } else { status.code().unwrap_or(1) })
+}
+
 /// Shells to try: explicit/configured ones first, then the defaults; duplicates removed.
 pub fn shell_order(extra: &[String], configured: &[String]) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
@@ -263,6 +344,15 @@ mod tests {
         assert_eq!(exec_args(None, "web", "bash"), ["exec", "-it", "web", "bash"]);
         assert_eq!(exec_args(Some("root"), "web", "sh"), ["exec", "-it", "-u", "root", "web", "sh"]);
         assert_eq!(exec_args(Some(""), "web", "sh"), ["exec", "-it", "web", "sh"]);
+    }
+
+    #[test]
+    fn logs_args_are_built_in_order() {
+        assert_eq!(logs_args(None, false, None, &[]), ["logs", "--no-color"]);
+        assert_eq!(
+            logs_args(Some("50"), true, Some("10m"), &["web".into(), "db".into()]),
+            ["logs", "--no-color", "--tail", "50", "-f", "--since", "10m", "web", "db"]
+        );
     }
 
     #[test]

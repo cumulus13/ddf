@@ -114,6 +114,27 @@ pub struct Cli {
     /// Remove the service.
     #[arg(long)]
     pub remove_service: bool,
+    /// Show container logs, classified and colored (level, stack traces, HTTP status).
+    #[arg(short = 'g', long)]
+    pub logs: bool,
+    /// Lines per container for -g (a number or `all`; default 100, 50 with -w).
+    #[arg(short = 't', long, value_name = "N")]
+    pub tail: Option<String>,
+    /// Follow new log lines (-g).
+    #[arg(short = 'w', long)]
+    pub follow: bool,
+    /// Only logs newer than this (-g), e.g. 10m, 2h or a timestamp.
+    #[arg(long, value_name = "WHEN")]
+    pub since: Option<String>,
+    /// Hide entries below this level: trace, debug, info, warn, error, fatal (-g).
+    #[arg(long, value_name = "LEVEL")]
+    pub level: Option<String>,
+    /// Keep only log lines matching this regex or text (-g).
+    #[arg(long, value_name = "PATTERN")]
+    pub grep: Option<String>,
+    /// Classify a log file (or `-` for stdin) instead of asking Docker.
+    #[arg(long, value_name = "FILE")]
+    pub logs_file: Option<String>,
     /// Open an interactive shell in the service's container (fish, zsh, bash, sh).
     #[arg(short = 'x', long)]
     pub exec: bool,
@@ -233,6 +254,13 @@ impl From<Cli> for Options {
             entrypoint: c.entrypoint,
             edit_entrypoint: c.edit_entrypoint,
             remove_service: c.remove_service,
+            logs: c.logs,
+            tail: c.tail,
+            follow: c.follow,
+            since: c.since,
+            level: c.level,
+            grep: c.grep,
+            logs_file: c.logs_file,
             exec: c.exec,
             shell: c.shell,
             user: c.user,

@@ -23,6 +23,7 @@ pub mod dockerx;
 pub mod editor;
 pub mod error;
 pub mod logging;
+pub mod logs;
 pub mod matcher;
 pub mod notify;
 pub mod options;

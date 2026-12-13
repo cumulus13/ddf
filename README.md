@@ -20,6 +20,7 @@ cache and a tested core. See [docs/migration.md](docs/migration.md) for what cha
 |---|---|
 | 🚨 **Port conflict scan** | Understands `IP:host:container/proto`, ranges, `[::1]`, long syntax. Exit code **2** when conflicts exist (CI friendly). |
 | 🔎 **Inspect** | `-d` details with syntax highlighting, `-P` ports, `-vol`, `-V`, `-D`, `-hn`, `-F` filters, `--json`. |
+| 📜 **Smart logs** | `ddf web -g` colors and tags logs by *structure* (JSON/logfmt, level position, stack traces, HTTP status), not by the word "error". [docs/logs.md](docs/logs.md) |
 | 🐚 **Container shell** | `ddf web -x` opens fish/zsh/bash/sh in the container (`-u`, `-s`); `-L --status` shows 🟢/🔴. Logic of the `dss` script. |
 | 🧩 **Multi-file projects** | `include:` (nested), `extends:`, `.env` and `${VAR:-default}` are resolved; edits go to the file that defines the service. |
 | 📝 **Edit safely** | `-E` service YAML in your editor with validation + re-open on error; **anchors, aliases, `<<` merges, comments and formatting are preserved byte-for-byte**; Dockerfile, entrypoint, any COPY'd file. |
@@ -59,6 +60,7 @@ Full reference: **[docs/usage.md](docs/usage.md)**.
 
 | Document | Contents |
 |---|---|
+| [docs/logs.md](docs/logs.md) | smart log classification, flowchart, limits |
 | [docs/multi-file.md](docs/multi-file.md) | `include`, `extends`, interpolation, where edits are written |
 | [docs/usage.md](docs/usage.md) | Every option, examples, exit codes, JSON output |
 | [docs/architecture.md](docs/architecture.md) | Module map, dispatch, edit flow, editor strategies (mermaid) |

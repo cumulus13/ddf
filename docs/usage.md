@@ -30,6 +30,7 @@ substring matches. If several services match, you get a numbered list to choose 
 | `--set-dockerfile PATH` | `-sd` | point `build.dockerfile` at PATH (expands `build: ./dir`) |
 | `--entrypoint` / `--edit-entrypoint` | `-en` / `-ed` | show / edit the ENTRYPOINT script |
 | `--read-file F` / `--edit-file F` | `-rf` / `-ef` | show / edit a file COPY'd into the image |
+| `-g, --logs` | | **smart logs** ([details](logs.md)): `-t N`/`all`, `-w` follow, `--since`, `--level L`, `--grep RE`, `--logs-file F|-`, `--json` |
 | `-x, --exec` | | **from `dss`:** open an interactive shell in the service's container (`fish`, `zsh`, `bash`, `sh` in turn) |
 | `-s, --shell SH` | | extra shell(s) for `-x`, tried first (repeat or comma-separate) |
 | `-u, --user U` | | user inside the container for `-x` |

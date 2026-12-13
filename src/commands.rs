@@ -16,6 +16,7 @@ use crate::dockerfile;
 use crate::dockerx::{self, ComposeCmd};
 use crate::editor::{EditOptions, Editor};
 use crate::error::{DdfError, Result};
+use crate::logs::{self, Level, LogFilter, Printer};
 use crate::matcher;
 use crate::options::{Action, Options};
 use crate::ports::{self, Protocol};
@@ -138,6 +139,7 @@ impl App {
             Action::ListPorts => self.list_ports()?,
             Action::ListServices => self.list_services()?,
             Action::Exec => return self.exec_shell(),
+            Action::Logs => return self.logs(),
             Action::Detail => self.detail()?,
             Action::ReadDockerfile => self.read_dockerfile()?,
             Action::ReadEntrypoint => self.read_entrypoint()?,
@@ -257,6 +259,136 @@ impl App {
             say!("[bold #AAAAFF]{:>3}.[/] {icon}[bold #FFAA00]{}[/]{from}", i + 1, esc(n));
         }
         Ok(())
+    }
+
+    /// Services whose logs are wanted (empty: all).
+    fn log_services(&self) -> Result<Vec<String>> {
+        let c = self.read()?;
+        let mut names = match self.pattern() {
+            Some(p) if c.service_names().iter().any(|n| n == p) => vec![p.to_string()],
+            Some(p) => select::matches_or_err(&c, p)?,
+            None => c.service_names(),
+        };
+        if !self.opts.filter.is_empty() {
+            names = matcher::filter_names(&names, &self.opts.filter);
+            if names.is_empty() {
+                return Err(DdfError::not_found("No service matches the -F filter."));
+            }
+        }
+        if self.pattern().is_none() && self.opts.filter.is_empty() {
+            return Ok(Vec::new()); // compose shows everything
+        }
+        Ok(names)
+    }
+
+    /// `-g`: classified, colored logs from Docker, a file or stdin.
+    fn logs(&self) -> Result<i32> {
+        use std::io::{BufRead, Write};
+        let min_level = match self.opts.level.as_deref() {
+            None => None,
+            Some(l) => Some(Level::parse(l).ok_or_else(|| {
+                DdfError::invalid(format!(
+                    "Unknown level '{l}'. Use trace, debug, info, warn, error or fatal."
+                ))
+            })?),
+        };
+        let mut printer =
+            Printer::new(LogFilter { min_level, grep: self.opts.grep.as_deref().map(logs::Grep::new) });
+        let json = self.opts.json;
+        let follow = self.opts.follow;
+        let mut broken = false;
+        let mut emit = |printer: &mut Printer, raw: &str, with_prefix: bool| -> bool {
+            let Some((entry, markup)) = printer.process(raw, with_prefix) else { return true };
+            let text = if json {
+                let level = entry.level.map(|l| l.name()).unwrap_or_default().to_string();
+                let v = serde_json::json!({
+                    "container": entry.container.clone().unwrap_or_default(),
+                    "level": level,
+                    "kind": entry.kind.name().to_string(),
+                    "time": entry.time.clone().unwrap_or_default(),
+                    "message": entry.message.clone()
+                });
+                serde_json::to_string(&v).unwrap_or_default()
+            } else {
+                crate::ui::render(&markup)
+            };
+            let mut out = std::io::stdout().lock();
+            let ok = writeln!(out, "{text}").is_ok() && (!follow || out.flush().is_ok());
+            if !ok {
+                broken = true;
+            }
+            ok
+        };
+
+        let code = if let Some(src) = self.opts.logs_file.as_deref() {
+            let reader: Box<dyn BufRead> = if src == "-" {
+                Box::new(std::io::BufReader::new(std::io::stdin()))
+            } else {
+                let path = util::expand_tilde(src);
+                Box::new(std::io::BufReader::new(
+                    std::fs::File::open(&path)
+                        .map_err(|e| DdfError::io(format!("opening {}", path.display()), e))?,
+                ))
+            };
+            let mut reader = reader;
+            let mut buf = Vec::new();
+            let mut with_prefix: Option<bool> = None;
+            loop {
+                buf.clear();
+                match reader.read_until(b'\n', &mut buf) {
+                    Ok(0) | Err(_) => break,
+                    Ok(_) => {}
+                }
+                let line = String::from_utf8_lossy(&buf).into_owned();
+                let wp = *with_prefix.get_or_insert_with(|| {
+                    !line.trim().is_empty() && logs::split_prefix(logs::clean(&line).as_str()).0.is_some()
+                });
+                if !emit(&mut printer, &line, wp) {
+                    break;
+                }
+            }
+            0
+        } else {
+            let services = self.log_services()?;
+            let tail = match self.opts.tail.as_deref() {
+                Some(t) if t.eq_ignore_ascii_case("all") => None,
+                Some(t) => {
+                    t.parse::<u32>().map_err(|_| DdfError::invalid("--tail needs a number or 'all'."))?;
+                    Some(t.to_string())
+                }
+                None => Some(if follow { "50" } else { "100" }.to_string()),
+            };
+            let cmd = self.compose_cmd();
+            let what = if services.is_empty() { "all services".to_string() } else { services.join(", ") };
+            if !json {
+                say!(
+                    "📜 [bold cyan]Logs of[/] [bold #FFAA00]{}[/] [dim]({})[/]",
+                    esc(&what),
+                    esc(&cmd.display())
+                );
+            }
+            let args = dockerx::logs_args(tail.as_deref(), follow, self.opts.since.as_deref(), &services);
+            dockerx::stream_logs(&cmd, &self.compose_path, &args, &self.docker_env(), |line| match line {
+                dockerx::Line::Out(l) => emit(&mut printer, &l, true),
+                dockerx::Line::Err(l) => {
+                    if l.trim().is_empty() {
+                        return true;
+                    }
+                    // Compose's own diagnostics (not container output)
+                    let m = format!("❌ [bold #FF5555]{}[/]", esc(&l));
+                    let mut out = std::io::stderr().lock();
+                    writeln!(out, "{}", crate::ui::render(&m)).is_ok()
+                }
+            })?
+        };
+        let _ = broken;
+        if !json && !follow {
+            if let Some(s) = printer.summary() {
+                say!("");
+                say!("{s}");
+            }
+        }
+        Ok(code)
     }
 
     /// `-x`: open an interactive shell in the container of one service.

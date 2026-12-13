@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.0.10 — 2026-12-13
+
+### Added
+- `-g/--logs`: container logs (`compose logs`), a file or stdin, classified by structure and colored with
+  emoji: JSON/logfmt levels, level token in the level position, stack traces and continuation lines, HTTP
+  status, exit codes/OOM, lifecycle, install/build progress (never an error), suspects. Options `-t`, `-w`,
+  `--since`, `--level`, `--grep`, `--logs-file`, `--json`; summary with counts. See `docs/logs.md`.
+
 ## 1.0.9 — 2026-12-12
 
 ### Added
