@@ -73,6 +73,14 @@ first; status is one `compose ps` call, not one process per service. `docker com
 automatically with `docker-compose` as fallback. The `[docker]` settings of `ddf.ini` are exported to Docker.
 A mistyped name suggests close matches (`Did you mean: db?`).
 
+## Search (`ddf search`)
+
+```bash
+ddf search -i ubuntu        # images based on / named ubuntu: project, Dockerfile FROM, local, Docker Hub
+ddf search -e DB_HOST -p 5432
+```
+Separate sub-command with its own options; see [search.md](search.md) (`ddf search --help`).
+
 ## Config commands
 
 `ddf config init [--force]`, `ddf config path`, `ddf config show` — see [configuration](configuration.md).

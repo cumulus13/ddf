@@ -7,6 +7,10 @@ use ddf::error::DdfError;
 use ddf::options::{normalize_args, Options};
 
 fn main() {
+    let argv: Vec<String> = std::env::args().collect();
+    if argv.get(1).map(String::as_str) == Some("search") {
+        std::process::exit(ddf::searchcmd::main(&argv[2..]));
+    }
     let args = normalize_args(std::env::args());
     let raw: Vec<String> = args.iter().skip(1).cloned().collect();
     let parsed = cli::Cli::parse_from(&args);

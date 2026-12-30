@@ -1,5 +1,15 @@
 # Changelog
 
+## 1.0.11 — 2026-12-31
+
+### Added
+- `ddf search`: read-only search across the project, local Docker and Docker Hub. `-i` images (service
+  `image:`, Dockerfile `FROM` with ARG/`build.args`/multi-stage runtime-vs-builder, local images incl.
+  derived ones, `docker search`), `-e` env (+`env_file`, secrets masked), `-v`, `-n`, `-p`, `-l`, `-m`,
+  `-d` (+`--instr`), `-s`, `-t`/bare words. `--project/--local/--hub/--offline`, `--exact`, `--regex`,
+  `--case`, `--official`, `--limit`, `--reveal`, `--json`. Exit 0/1/2. Static EOL badges for common base
+  images. See `docs/search.md`.
+
 ## 1.0.10 — 2026-12-13
 
 ### Added

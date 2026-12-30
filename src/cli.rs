@@ -38,7 +38,7 @@ pub enum ColorArg {
     about = "🐳 DDF - Enhanced Docker Compose tools",
     styles = STYLES,
     disable_version_flag = true,
-    after_help = "Examples:\n  ddf                      scan for duplicate host ports\n  ddf web -d               show the 'web' service\n  ddf web -E               edit the 'web' service\n  ddf -f 8080              who uses port 8080?\n  ddf -P -F 'db*'          list ports of matching services\n  ddf --backups            list backups of the compose file"
+    after_help = "Examples:\n  ddf                      scan for duplicate host ports\n  ddf web -d               show the 'web' service\n  ddf web -E               edit the 'web' service\n  ddf -f 8080              who uses port 8080?\n  ddf -P -F 'db*'          list ports of matching services\n  ddf --backups            list backups of the compose file\n  ddf search -i ubuntu     find images (project, Dockerfile FROM, local, Docker Hub); see `ddf search --help`"
 )]
 #[allow(clippy::struct_excessive_bools)]
 pub struct Cli {

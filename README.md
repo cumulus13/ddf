@@ -20,6 +20,7 @@ cache and a tested core. See [docs/migration.md](docs/migration.md) for what cha
 |---|---|
 | 🚨 **Port conflict scan** | Understands `IP:host:container/proto`, ranges, `[::1]`, long syntax. Exit code **2** when conflicts exist (CI friendly). |
 | 🔎 **Inspect** | `-d` details with syntax highlighting, `-P` ports, `-vol`, `-V`, `-D`, `-hn`, `-F` filters, `--json`. |
+| 🔎 **Search** | `ddf search -i ubuntu` finds images (compose, Dockerfile `FROM`, local, Docker Hub) plus env, ports, volumes, labels, Dockerfile lines; EOL warnings. [docs/search.md](docs/search.md) |
 | 📜 **Smart logs** | `ddf web -g` colors and tags logs by *structure* (JSON/logfmt, level position, stack traces, HTTP status), not by the word "error". [docs/logs.md](docs/logs.md) |
 | 🐚 **Container shell** | `ddf web -x` opens fish/zsh/bash/sh in the container (`-u`, `-s`); `-L --status` shows 🟢/🔴. Logic of the `dss` script. |
 | 🧩 **Multi-file projects** | `include:` (nested), `extends:`, `.env` and `${VAR:-default}` are resolved; edits go to the file that defines the service. |
@@ -60,6 +61,7 @@ Full reference: **[docs/usage.md](docs/usage.md)**.
 
 | Document | Contents |
 |---|---|
+| [docs/search.md](docs/search.md) | `ddf search`: flags, image matching, EOL, exit codes |
 | [docs/logs.md](docs/logs.md) | smart log classification, flowchart, limits |
 | [docs/multi-file.md](docs/multi-file.md) | `include`, `extends`, interpolation, where edits are written |
 | [docs/usage.md](docs/usage.md) | Every option, examples, exit codes, JSON output |
